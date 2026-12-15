@@ -1,0 +1,156 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+// infoCatalog returns a scanned catalog of one series with chapters 1 and 2,
+// saving its metadata in data.
+func infoCatalog(t *testing.T, root, data string) *Catalog {
+	t.Helper()
+	c := newCatalog(config{root: root, categories: []string{"c"},
+		cacheDir: filepath.Join(data, "cache"), seriesDir: filepath.Join(data, "series"),
+		infoFile: filepath.Join(data, "chapters.json"), cacheMax: 1 << 20})
+	if err := c.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func infoLibrary(t *testing.T) (root, data, dir string) {
+	t.Helper()
+	root, data = t.TempDir(), t.TempDir()
+	dir = filepath.Join(root, "c", "S")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"1", "2"} {
+		writeZip(t, filepath.Join(dir, n+".cbz"), "p.jpg", "x",
+			"ComicInfo.xml", "<ComicInfo><Title>Title "+n+"</Title><Writer>W</Writer></ComicInfo>")
+	}
+	return root, data, dir
+}
+
+// replaceKeepingStamp overwrites p with junk of the same size and mtime, so
+// only a cached result can still give its metadata.
+func replaceKeepingStamp(t *testing.T, p string) {
+	t.Helper()
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, make([]byte, fi.Size()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInfosSurviveRestart(t *testing.T) {
+	root, data, dir := infoLibrary(t)
+	infoCatalog(t, root, data).warmInfos()
+
+	replaceKeepingStamp(t, filepath.Join(dir, "1.cbz"))
+	writeZip(t, filepath.Join(dir, "2.cbz"), "ComicInfo.xml", "<ComicInfo><Title>Changed title</Title></ComicInfo>")
+
+	c := infoCatalog(t, root, data)
+	chs := c.chapters(c.current().series[0])
+	if chs[0].title != "Title 1" || len(chs[0].info.Authors) != 1 || chs[0].info.Authors[0].Name != "W" {
+		t.Errorf("unchanged chapter was not taken from the file: %q %+v", chs[0].title, chs[0].info)
+	}
+	if chs[1].title != "Changed title" {
+		t.Errorf("changed chapter: %q", chs[1].title)
+	}
+
+	// Listing saved the changed chapter too.
+	replaceKeepingStamp(t, filepath.Join(dir, "2.cbz"))
+	c = infoCatalog(t, root, data)
+	if got := c.chapters(c.current().series[0])[1].title; got != "Changed title" {
+		t.Errorf("after listing and restarting: %q", got)
+	}
+}
+
+func TestInfosUnusableFile(t *testing.T) {
+	for name, content := range map[string]string{
+		"broken":        "{",
+		"other version": `{"version":-1,"chapters":{}}`,
+		"null entries":  `{"version":1,"chapters":{"x":null}}`,
+	} {
+		root, data, _ := infoLibrary(t)
+		if err := os.WriteFile(filepath.Join(data, "chapters.json"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := infoCatalog(t, root, data)
+		if got := c.chapters(c.current().series[0])[0].title; got != "Title 1" {
+			t.Errorf("%s: title %q", name, got)
+		}
+	}
+}
+
+func TestInfosFailureNotSaved(t *testing.T) {
+	root, data, dir := infoLibrary(t)
+	replaceKeepingStamp(t, filepath.Join(dir, "1.cbz"))
+	c := infoCatalog(t, root, data)
+	c.warmInfos()
+	id := c.current().series[0].Books[0].ID
+	if e := c.infos.m[id]; e == nil || !e.failed {
+		t.Fatalf("failure not remembered: %+v", e)
+	}
+	if e := infoCatalog(t, root, data).infos.m[id]; e != nil {
+		t.Errorf("failure was saved: %+v", e)
+	}
+}
+
+// Requests for a chapter that is being read wait for that result.
+func TestInfoReadOnce(t *testing.T) {
+	root, data, dir := infoLibrary(t)
+	c := infoCatalog(t, root, data)
+	b := c.current().series[0].Books[0]
+
+	unlock := c.infos.reading.lock(b.ID) // as if a read were under way
+	got := make([]*comicInfo, 5)
+	var wg sync.WaitGroup
+	for i := range got {
+		wg.Add(1)
+		go func() { defer wg.Done(); got[i] = c.chapterInfo(b) }()
+	}
+	time.Sleep(50 * time.Millisecond)
+	want := &comicInfo{Title: "from the first read"}
+	mod, size := infoStamp(b)
+	c.infos.mu.Lock()
+	c.infos.m[b.ID] = &cachedInfo{ModTime: mod, Size: size, Info: want}
+	c.infos.mu.Unlock()
+	unlock()
+	wg.Wait()
+	for i, g := range got {
+		if g != want {
+			t.Errorf("request %d read %s again: %+v", i, dir, g)
+		}
+	}
+}
+
+// The background pass stands aside while a chapter list is being built.
+func TestWarmInfosWaitsForListing(t *testing.T) {
+	root, data, _ := infoLibrary(t)
+	c := infoCatalog(t, root, data)
+	c.listing.Add(1)
+	done := make(chan struct{})
+	go func() { c.warmInfos(); close(done) }()
+	time.Sleep(50 * time.Millisecond)
+	c.infos.mu.Lock()
+	n := len(c.infos.m)
+	c.infos.mu.Unlock()
+	if n != 0 {
+		t.Errorf("read %d chapters during a listing", n)
+	}
+	c.listing.Add(-1)
+	<-done
+	if len(c.infos.m) != 2 {
+		t.Errorf("cached %d chapters, want 2", len(c.infos.m))
+	}
+}

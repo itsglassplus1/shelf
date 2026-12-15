@@ -21,7 +21,8 @@ else, such as reading progress, is left to Mihon and Suwayomi (see
 It also costs little to run:
 
 - The image holds one static binary and nothing else. There's no database:
-  the library index is built from the folders and kept in memory.
+  the library index is built from the folders and kept in memory. Chapter
+  metadata is also saved in one file, so a restart doesn't read it again.
 - Pages are sent as stored, without resizing or converting. ZIP, tar and EPUB
   chapters are read in place; only RAR chapters are unpacked, into a cache
   with a size cap.
@@ -138,7 +139,10 @@ Inside a series:
 - **Series**: from `ComicInfo.xml` in the series folder, else from the newest
   chapter's, copied to `series/<series>/` in the data folder.
 - **Chapters**: from each chapter's `ComicInfo.xml` (EPUB: its own metadata),
-  else the file or folder name.
+  else the file or folder name. New and changed chapters are read in the
+  background after a start, and the result is saved in `chapters.json` in the
+  data folder. The first start with many `.cbr` chapters can take a while;
+  until it's done, opening a large series may time out.
 - **Chapter numbers**: from ComicInfo `Number`, else recognized from the names
   as Mihon does (`Vol.2 Ch.12.5`, `#003`, extras).
 - **Covers**: `cover.*` in the series folder, else page 1 of the first

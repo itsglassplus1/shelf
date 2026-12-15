@@ -28,11 +28,11 @@ import (
 // ComicInfo.xml, which is then copied there (Mihon and Suwayomi write the
 // series info into every chapter they download). Chapter metadata (title,
 // number, translator, date) comes from each chapter's own ComicInfo.xml, read
-// when a series' chapter list is requested and cached until the chapter
-// changes.
+// in the background after startup or when a series' chapter list is
+// requested, and kept until the chapter changes (see infocache.go).
 // In a solid RAR that means decoding the archive up to ComicInfo.xml (often
 // the last file), so a series of solid .cbr chapters is slow to list the
-// first time after a restart; other archives read just that one file.
+// first time; other archives read just that one file.
 
 const comicInfoName = "ComicInfo.xml"
 
@@ -276,63 +276,6 @@ func readBookComicInfo(b *Book) (*comicInfo, error) {
 	return parseComicInfo(bytes.NewReader(data))
 }
 
-// ---- chapter metadata cache -------------------------------------------------
-
-type cachedInfo struct {
-	modTime time.Time
-	size    int64
-	info    *comicInfo // nil: chapter has no (readable) ComicInfo
-}
-
-type infoCache struct {
-	mu sync.Mutex
-	m  map[string]*cachedInfo
-}
-
-// chapterInfo returns a chapter's ComicInfo (or nil), re-reading it only when
-// its source file changed.
-func (c *Catalog) chapterInfo(b *Book) *comicInfo {
-	src := comicInfoSource(b)
-	var mod time.Time
-	var size int64
-	if fi, err := os.Stat(src); err == nil {
-		mod, size = fi.ModTime(), fi.Size()
-	}
-	c.infos.mu.Lock()
-	cached := c.infos.m[b.ID]
-	c.infos.mu.Unlock()
-	if cached != nil && cached.modTime.Equal(mod) && cached.size == size {
-		return cached.info
-	}
-
-	var info *comicInfo
-	if !mod.IsZero() {
-		var err error
-		if info, err = readBookComicInfo(b); err != nil {
-			log.Printf("WARN: ignoring unreadable ComicInfo in %s: %v", b.Path, err)
-			info = nil
-		}
-	}
-	c.infos.mu.Lock()
-	c.infos.m[b.ID] = &cachedInfo{modTime: mod, size: size, info: info}
-	c.infos.mu.Unlock()
-	return info
-}
-
-// pruneInfos forgets the metadata of chapters no longer in the library. The
-// cache has no size cap otherwise: it holds at most one small entry per
-// chapter, and a library update reads every chapter, so a cap smaller than
-// the library would make each update read every archive again.
-func (c *Catalog) pruneInfos(books map[string]*Book) {
-	c.infos.mu.Lock()
-	defer c.infos.mu.Unlock()
-	for id := range c.infos.m {
-		if books[id] == nil {
-			delete(c.infos.m, id)
-		}
-	}
-}
-
 // ---- chapter list -----------------------------------------------------------
 
 // chapter is a book plus its ComicInfo (nil if none), displayed title and number.
@@ -348,6 +291,8 @@ type chapter struct {
 // Numbers are recognized as Mihon's local source does (see chapterNumbers).
 // Titles are made unique (see uniqueTitles).
 func (c *Catalog) chapters(s *Series) []chapter {
+	c.listing.Add(1)
+	defer c.listing.Add(-1)
 	out := make([]chapter, len(s.Books))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8) // read up to 8 archives at once
@@ -360,6 +305,7 @@ func (c *Catalog) chapters(s *Series) []chapter {
 		}(i, b)
 	}
 	wg.Wait()
+	c.infos.save()
 
 	for i := range out {
 		ch := &out[i]

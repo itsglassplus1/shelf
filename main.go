@@ -16,6 +16,7 @@
 //
 //	credentials             login (see auth.go)
 //	cache/                  RAR chapters unpacked on first read
+//	chapters.json           chapter metadata already read (see infocache.go)
 //	series/<series name>/   cover and ComicInfo.xml copies
 //
 // By default every request needs the username and password from
@@ -53,6 +54,7 @@ type config struct {
 	listen      string
 	cacheDir    string // <data>/cache
 	seriesDir   string // <data>/series
+	infoFile    string // <data>/chapters.json; "" = not saved
 	credentials string // <data>/credentials; "" = no login (SHELF_AUTH=off)
 	cacheMax    int64  // bytes
 }
@@ -82,6 +84,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		listen:      envOr("SHELF_LISTEN", ":25600"),
 		cacheDir:    filepath.Join(dataDir, "cache"),
 		seriesDir:   filepath.Join(dataDir, "series"),
+		infoFile:    filepath.Join(dataDir, "chapters.json"),
 		credentials: filepath.Join(dataDir, credentialsName),
 	}
 	mb, err := strconv.ParseInt(envOr("SHELF_CACHE_MAX_MB", "2048"), 10, 64)
@@ -140,6 +143,7 @@ func main() {
 		log.Printf("WARN: shelf: SHELF_AUTH=off: anyone who can reach %s can read the library", cfg.listen)
 	}
 	cat.logUnusedSeriesFolders()
+	go cat.warmInfos()
 
 	srv := &http.Server{
 		Addr:              cfg.listen,

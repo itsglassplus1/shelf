@@ -96,20 +96,23 @@ type Catalog struct {
 	pages      pageCache
 	zips       zipCache
 	infos      infoCache
-	notes      seriesLog  // once-per-change chapter numbering/title notes
-	rar        *rarCache  // nil if the cache dir is unusable
-	seriesRoot string     // <data>/series, "" if unusable
-	covers     keyedMutex // one cover copy made per series at a time
+	listing    atomic.Int32 // chapter lists being built; warmInfos waits for them
+	notes      seriesLog    // once-per-change chapter numbering/title notes
+	rar        *rarCache    // nil if the cache dir is unusable
+	seriesRoot string       // <data>/series, "" if unusable
+	covers     keyedMutex   // one cover copy made per series at a time
 }
 
 func newCatalog(cfg config) *Catalog {
-	return &Catalog{
+	c := &Catalog{
 		cfg:        cfg,
 		pages:      pageCache{m: map[string]*bookPages{}},
-		infos:      infoCache{m: map[string]*cachedInfo{}},
+		infos:      infoCache{file: cfg.infoFile, m: map[string]*cachedInfo{}},
 		rar:        newRarCache(cfg.cacheDir, cfg.cacheMax),
 		seriesRoot: newSeriesRoot(cfg.seriesDir),
 	}
+	c.infos.load()
+	return c
 }
 
 func (c *Catalog) current() *index {
