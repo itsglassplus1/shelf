@@ -35,15 +35,18 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"math"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -151,7 +154,32 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	log.Fatal(srv.ListenAndServe())
+	stop, unnotify := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer unnotify()
+	go func() {
+		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+	<-stop.Done()
+	shutdown(srv, cat)
+}
+
+// shutdownGrace is how long requests in progress get to finish on a stop.
+// Podman and Docker kill the container 10 s after asking it to stop.
+const shutdownGrace = 5 * time.Second
+
+// shutdown stops serving, lets requests in progress finish for up to
+// shutdownGrace, and saves the chapter metadata read since the last save,
+// so a stop (podman stop, systemctl stop) is a clean exit with status 0.
+func shutdown(srv *http.Server, cat *Catalog) {
+	log.Printf("shelf: stopping")
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Printf("WARN: requests still running after %s were cut off", shutdownGrace)
+	}
+	cat.infos.save()
 }
 
 // checkDataDir logs how to fix a data folder shelf can't write to, e.g. a
