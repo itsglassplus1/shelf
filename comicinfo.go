@@ -30,9 +30,11 @@ import (
 // number, translator, date) comes from each chapter's own ComicInfo.xml, read
 // in the background after startup or when a series' chapter list is
 // requested, and kept until the chapter changes (see infocache.go).
-// In a solid RAR that means decoding the archive up to ComicInfo.xml (often
-// the last file), so a series of solid .cbr chapters is slow to list the
-// first time; other archives read just that one file.
+// ZIP, tar and EPUB chapters read just that one file. A RAR has no index of
+// its files, so finding ComicInfo.xml means a seek per entry across the whole
+// archive, and in a solid RAR decoding everything before it (often the last
+// file). On a hard disk that makes a series of .cbr chapters slow to list the
+// first time: about 0.3 s a chapter, against 0.03 s for a .cbz.
 
 const comicInfoName = "ComicInfo.xml"
 
@@ -295,7 +297,7 @@ func (c *Catalog) chapters(s *Series) []chapter {
 	defer c.listing.Add(-1)
 	out := make([]chapter, len(s.Books))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8) // read up to 8 archives at once
+	sem := make(chan struct{}, 8) // read up to 8 archives at once (RARs: 1, see rarInfoReads)
 	for i, b := range s.Books {
 		wg.Add(1)
 		sem <- struct{}{}

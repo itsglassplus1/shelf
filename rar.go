@@ -49,6 +49,14 @@ func decodeSlot() (release func()) {
 	return func() { <-rarDecodes }
 }
 
+// rarInfoReads limits reading a RAR chapter's ComicInfo to 1 at a time.
+// RAR keeps no index of its files: each has its header just before its data,
+// so listing an archive means a seek per entry, across the whole file. On a
+// hard disk that is about 10 ms an entry, and several archives listed at once
+// make the disk seek back and forth between them: in one series, 8 at once
+// took twice as long as 1 at a time.
+var rarInfoReads = make(chan struct{}, 1)
+
 type rarCache struct {
 	dir     string
 	max     int64
@@ -360,6 +368,8 @@ func readRarFile(archive string, f *rardecode.File, limit int64) ([]byte, error)
 // readComicInfoRar returns the raw ComicInfo.xml of a RAR chapter, preferring
 // one at the root, like readComicInfoZip. Returns nil, nil if it has none.
 func readComicInfoRar(archive string) ([]byte, error) {
+	rarInfoReads <- struct{}{}
+	defer func() { <-rarInfoReads }()
 	files, err := rardecode.List(archive, rardecode.MaxDictionarySize(rarMaxDictMem))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", archive, err)

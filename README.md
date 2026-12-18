@@ -141,8 +141,9 @@ Inside a series:
 - **Chapters**: from each chapter's `ComicInfo.xml` (EPUB: its own metadata),
   else the file or folder name. New and changed chapters are read in the
   background after a start, and the result is saved in `chapters.json` in the
-  data folder. The first start with many `.cbr` chapters can take a while;
-  until it's done, opening a large series may time out.
+  data folder. The first start with many `.cbr` chapters on a hard disk can
+  take a while (RAR has no file index, so each chapter is read from end to
+  end); until it's done, opening a large series may time out.
 - **Chapter numbers**: from ComicInfo `Number`, else recognized from the names
   as Mihon does (`Vol.2 Ch.12.5`, `#003`, extras).
 - **Covers**: `cover.*` in the series folder, else page 1 of the first
