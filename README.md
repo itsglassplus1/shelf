@@ -152,7 +152,8 @@ Inside a series:
   chapter, copied to `series/<series>/` in the data folder.
 
 Copies are made once. To change one, edit or replace it, or delete it to have
-it made again.
+it made again. To show no series metadata (only the folder name), even if the
+chapters have some, put an empty `<ComicInfo/>` in either place.
 
 ## Not supported
 

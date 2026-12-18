@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -138,6 +141,7 @@ func TestInfoReadOnce(t *testing.T) {
 func TestWarmInfosWaitsForListing(t *testing.T) {
 	root, data, _ := infoLibrary(t)
 	c := infoCatalog(t, root, data)
+	before := len(c.infos.m) // the scan cached the latest chapter
 	c.listing.Add(1)
 	done := make(chan struct{})
 	go func() { c.warmInfos(); close(done) }()
@@ -145,12 +149,46 @@ func TestWarmInfosWaitsForListing(t *testing.T) {
 	c.infos.mu.Lock()
 	n := len(c.infos.m)
 	c.infos.mu.Unlock()
-	if n != 0 {
-		t.Errorf("read %d chapters during a listing", n)
+	if n != before {
+		t.Errorf("read %d chapters during a listing", n-before)
 	}
 	c.listing.Add(-1)
 	<-done
 	if len(c.infos.m) != 2 {
 		t.Errorf("cached %d chapters, want 2", len(c.infos.m))
+	}
+}
+
+// A series without metadata asks the chapter cache whether its latest chapter
+// has a ComicInfo.xml, instead of reading the archive on every start.
+func TestSeriesWithoutMetaUsesCache(t *testing.T) {
+	root, data := t.TempDir(), t.TempDir()
+	dir := filepath.Join(root, "c", "S")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"1", "2"} {
+		writeZip(t, filepath.Join(dir, n+".cbz"), "p.jpg", "x")
+	}
+	c := infoCatalog(t, root, data)
+	c.warmInfos()
+
+	// Junk now: reading it would log a warning.
+	replaceKeepingStamp(t, filepath.Join(dir, "2.cbz"))
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	c = infoCatalog(t, root, data)
+	log.SetOutput(os.Stderr)
+
+	if strings.Contains(logs.String(), "WARN") {
+		t.Errorf("latest chapter was read again:\n%s", logs.String())
+	}
+	s := c.current().series[0]
+	if s.Meta.Title != "S" || s.Meta.Summary != "" {
+		t.Errorf("meta = %+v, want none", s.Meta)
+	}
+	if _, err := os.Stat(filepath.Join(data, "series", "S", comicInfoName)); !os.IsNotExist(err) {
+		t.Errorf("ComicInfo.xml copy made: %v", err)
 	}
 }

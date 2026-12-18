@@ -305,7 +305,7 @@ func (c *Catalog) refreshLocked() error {
 			var s *Series
 			if p, ok := prev[sdir]; ok && p.DirMtime.Equal(sfi.ModTime()) && p.LibraryID == lib.ID && p.metaUnchanged() {
 				s = p // unchanged: reuse
-			} else if s, err = scanSeries(sdir, name, lib.ID, sfi.ModTime(), c.seriesRoot); err != nil {
+			} else if s, err = scanSeries(sdir, name, lib.ID, sfi.ModTime(), c.seriesRoot, c.chapterInfo); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -370,7 +370,7 @@ var chapterExts = map[string]bool{
 // scanSeries reads one series folder: sub-folders and chapterExts archives are
 // its chapters, the first cover.* its cover, and ComicInfo.xml its metadata
 // (see loadMeta). Anything else in the folder is ignored.
-func scanSeries(dir, name, libID string, mtime time.Time, seriesRoot string) (*Series, error) {
+func scanSeries(dir, name, libID string, mtime time.Time, seriesRoot string, chapterInfo func(*Book) *comicInfo) (*Series, error) {
 	s := &Series{
 		ID: makeID("series", name), Name: name, Dir: dir, LibraryID: libID,
 		DirMtime: mtime, Created: mtime, Modified: mtime,
@@ -415,7 +415,7 @@ func scanSeries(dir, name, libID string, mtime time.Time, seriesRoot string) (*S
 			s.Created = b.Modified
 		}
 	}
-	s.loadMeta(seriesRoot)
+	s.loadMeta(seriesRoot, chapterInfo)
 	return s, nil
 }
 
@@ -426,11 +426,15 @@ func scanSeries(dir, name, libID string, mtime time.Time, seriesRoot string) (*S
 //     then copied to (2); for an EPUB, the author and description from its
 //     package document (not copied).
 //
+// For (3), whether the chapter has a ComicInfo.xml is asked of chapterInfo
+// (Catalog.chapterInfo, which keeps the answer in chapters.json), so a series
+// without metadata doesn't read its latest chapter again on every start.
+//
 // Unreadable files are logged and ignored.
-func (s *Series) loadMeta(seriesRoot string) {
+func (s *Series) loadMeta(seriesRoot string, chapterInfo func(*Book) *comicInfo) {
 	var raw []byte
 	var err error
-	var fromEpub *comicInfo // case (3) with an EPUB
+	var parsed *comicInfo // case (3) with an EPUB, or with copies disabled
 	copyPath := ""
 	if seriesRoot != "" {
 		copyPath = filepath.Join(seriesRoot, s.Name, comicInfoName)
@@ -448,16 +452,22 @@ func (s *Series) loadMeta(seriesRoot string) {
 		if e, eerr := readEpubInfo(latest.Path); eerr != nil {
 			log.Printf("WARN: series %q: ignoring unreadable EPUB metadata in %s: %v", s.Name, latest.Path, eerr)
 		} else {
-			fromEpub = &comicInfo{Summary: e.Summary, Authors: e.Authors, Genres: []string{}, Tags: []string{}}
+			parsed = &comicInfo{Summary: e.Summary, Authors: e.Authors, Genres: []string{}, Tags: []string{}}
 		}
 	case len(s.Books) > 0: // (3)
 		latest := s.Books[len(s.Books)-1]
-		raw, err = readBookComicInfoRaw(latest)
+		if copyPath == "" { // copies disabled: watch the chapter
+			s.MetaSrc, parsed = comicInfoSource(latest), chapterInfo(latest)
+			break
+		}
+		if chapterInfo(latest) == nil { // none, or unreadable (logged there)
+			s.MetaSrc = copyPath // watch for a copy being placed by hand
+			break
+		}
+		raw, err = readBookComicInfoRaw(latest) // the file itself, to copy
 		switch {
 		case err != nil || raw == nil:
-			s.MetaSrc = copyPath // watch for a copy being placed by hand
-		case copyPath == "":
-			s.MetaSrc = comicInfoSource(latest) // copies disabled: watch the chapter
+			s.MetaSrc = copyPath
 		default:
 			if werr := writeAtomic(filepath.Dir(copyPath), comicInfoName, bytes.NewReader(raw)); werr != nil {
 				log.Printf("WARN: series %q: could not save ComicInfo.xml copy: %v", s.Name, werr)
@@ -475,7 +485,7 @@ func (s *Series) loadMeta(seriesRoot string) {
 		info, err = parseComicInfo(bytes.NewReader(raw))
 	}
 	if info == nil && err == nil {
-		info = fromEpub
+		info = parsed
 	}
 	if err != nil {
 		log.Printf("WARN: ignoring unreadable ComicInfo for series %q (%s): %v", s.Name, s.MetaSrc, err)

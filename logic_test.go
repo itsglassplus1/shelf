@@ -498,6 +498,7 @@ func TestChapterInfoCacheKeepsWholeLibrary(t *testing.T) {
 	}
 	// A library bigger than the old 5000-entry cap: nothing is thrown away.
 	cat.infos.mu.Lock()
+	clear(cat.infos.m) // the scan cached each series' latest chapter
 	for i := 0; i < 6000; i++ {
 		cat.infos.m[fmt.Sprintf("other-%d", i)] = &cachedInfo{}
 	}
