@@ -43,7 +43,9 @@ It also costs little to run:
      size into every chapter name.
 
 Container images: `ghcr.io/itsglassplus1/shelf`, for amd64 and arm64. `:latest` is the
-newest release; `:1`, `:1.2` and `:1.2.3` follow a release line.
+newest release; `:1`, `:1.2` and `:1.2.3` follow a release line. `:preview`
+is the newest commit on `main`, untested beyond the test suite: for trying
+changes before a release.
 
 ## Configuration
 

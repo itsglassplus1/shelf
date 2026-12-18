@@ -1,9 +1,9 @@
-# Builds and tests the image; publishes it to ghcr.io/<owner>/<repo> only
-# for version tags and manual runs.
+# Builds and tests the image; publishes it to ghcr.io/<owner>/<repo> for
+# version tags, pushes to main and manual runs.
 #
 #   push tag v1.2.3   -> :1.2.3 :1.2 :1 :latest
+#   push to main      -> :preview     (every commit, to test before a release)
 #   manual run        -> :<branch>    (e.g. :main, a development build)
-#   push to main      -> built and tested, not published
 #   pull request      -> built and tested, not published
 #
 # The Containerfile runs `go test`, so a failing test fails this workflow and
@@ -19,8 +19,14 @@ on:
 
 permissions: {}
 
+# Two quick pushes to main: the older run is cancelled, so :preview can't end
+# up on the older commit by finishing last. Other runs are never cancelled.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
 env:
-  PUBLISH: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
+  PUBLISH: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   image:
@@ -53,7 +59,8 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           tags: |
-            type=ref,event=branch
+            type=raw,value=preview,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+            type=ref,event=branch,enable=${{ github.event_name == 'workflow_dispatch' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
