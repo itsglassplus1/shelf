@@ -44,16 +44,24 @@ type bookPages struct {
 	modTime time.Time
 	size    int64
 	pages   []pageEntry
+	used    uint64 // pageCache.tick when last used
 }
 
-// pageCache keeps page lists per book, invalidated when the book's file or
-// folder changes. Entries are tiny; the cache is simply cleared if it grows large.
+// pageCache keeps the page lists of recently read chapters, so reading a
+// chapter page by page doesn't list it again for every page. An entry is
+// replaced when its chapter's file or folder changes; past pageCacheMax
+// chapters the least recently used one is dropped.
 type pageCache struct {
-	mu sync.Mutex
-	m  map[string]*bookPages
+	mu   sync.Mutex
+	m    map[string]*bookPages
+	tick uint64 // counts uses, to tell which entry was used least recently
 }
 
-const pageCacheMax = 5000
+// pageCacheMax is how many chapters' page lists are kept. A list takes about
+// 170 bytes a page, so this is about 9 MB with 200-page chapters. It was
+// 5000 chapters, cleared whole when full: 172 MB by then, a lot for a small
+// board, for chapters read at most a few at a time.
+const pageCacheMax = 256
 
 var errNoPage = errors.New("page not found")
 
@@ -66,6 +74,10 @@ func (c *Catalog) pagesFor(b *Book) ([]pageEntry, error) {
 	}
 	c.pages.mu.Lock()
 	cached := c.pages.m[b.ID]
+	if cached != nil {
+		c.pages.tick++
+		cached.used = c.pages.tick
+	}
 	c.pages.mu.Unlock()
 	if cached != nil && cached.modTime.Equal(fi.ModTime()) && cached.size == fi.Size() {
 		return cached.pages, nil
@@ -92,10 +104,17 @@ func (c *Catalog) pagesFor(b *Book) ([]pageEntry, error) {
 	}
 
 	c.pages.mu.Lock()
-	if len(c.pages.m) >= pageCacheMax {
-		c.pages.m = map[string]*bookPages{}
+	if _, ok := c.pages.m[b.ID]; !ok && len(c.pages.m) >= pageCacheMax {
+		var oldest string
+		for id, e := range c.pages.m {
+			if oldest == "" || e.used < c.pages.m[oldest].used {
+				oldest = id
+			}
+		}
+		delete(c.pages.m, oldest)
 	}
-	c.pages.m[b.ID] = &bookPages{modTime: fi.ModTime(), size: fi.Size(), pages: pages}
+	c.pages.tick++
+	c.pages.m[b.ID] = &bookPages{modTime: fi.ModTime(), size: fi.Size(), pages: pages, used: c.pages.tick}
 	c.pages.mu.Unlock()
 	return pages, nil
 }

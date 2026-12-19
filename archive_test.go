@@ -353,3 +353,27 @@ func TestKeyedMutex(t *testing.T) {
 		t.Errorf("%d unused mutexes left in the map", len(k.m))
 	}
 }
+
+// The page-list cache keeps pageCacheMax chapters, dropping the least
+// recently used one, not all of them.
+func TestPageCacheDropsLeastRecentlyUsed(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "ch.cbz")
+	writeZip(t, p, "a.png", "x")
+	c := &Catalog{pages: pageCache{m: map[string]*bookPages{}}}
+	book := func(i int) *Book { return &Book{ID: fmt.Sprint("B", i), Path: p} }
+	for i := 0; i < pageCacheMax; i++ {
+		if _, err := c.pagesFor(book(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.pagesFor(book(0)) // used again: now B1 is the least recently used
+	c.pagesFor(book(pageCacheMax))
+	c.zips.closeIdle(true)
+	if len(c.pages.m) != pageCacheMax {
+		t.Errorf("%d page lists cached, want %d", len(c.pages.m), pageCacheMax)
+	}
+	if !c.hasPageList(book(0)) || c.hasPageList(book(1)) || !c.hasPageList(book(pageCacheMax)) {
+		t.Errorf("wrong entry dropped: B0 %v, B1 %v, new %v",
+			c.hasPageList(book(0)), c.hasPageList(book(1)), c.hasPageList(book(pageCacheMax)))
+	}
+}
