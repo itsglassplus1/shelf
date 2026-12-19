@@ -290,34 +290,51 @@ type chapter struct {
 	numberStr string
 }
 
+// chapterList is a series' chapter list as last built (see
+// Catalog.chapters), with the chapter metadata it was built from.
+type chapterList struct {
+	infos    []*chapterMeta
+	chapters []chapter
+}
+
 // chapters returns a series' chapters in filename order with their metadata.
 // Numbers are recognized as Mihon's local source does (see chapterNumbers).
 // Titles are made unique (see uniqueTitles).
+//
+// Numbering and titles took most of a request's time (5 to 10 ms for 1000
+// chapters on a desktop CPU, several times that on a small board), and a
+// library update asks for every followed series' list. So the list is kept
+// with the series and built again only when a chapter's metadata changed:
+// the rest it depends on is the series itself, which a rescan replaces when
+// its folder changes.
 func (c *Catalog) chapters(s *Series) []chapter {
 	c.listing.Add(1)
 	defer c.listing.Add(-1)
-	out := make([]chapter, len(s.Books))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8) // read up to 8 archives at once (RARs: 1, see rarLists)
-	for i, b := range s.Books {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(i int, b *Book) {
-			defer func() { <-sem; wg.Done() }()
-			out[i] = chapter{Book: b}
-			if !s.IgnoreChapterMeta {
-				out[i].info = c.chapterInfo(b)
-			}
-		}(i, b)
+	infos := make([]*chapterMeta, len(s.Books))
+	if !s.IgnoreChapterMeta {
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 8) // read up to 8 archives at once (RARs: 1, see rarLists)
+		for i, b := range s.Books {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(i int, b *Book) {
+				defer func() { <-sem; wg.Done() }()
+				infos[i] = c.chapterInfo(b)
+			}(i, b)
+		}
+		wg.Wait()
+		c.infos.saveSoon() // what was read, in the background
 	}
-	wg.Wait()
-	c.infos.saveSoon() // what was read, in the background
+	// A chapter's metadata is a new *chapterMeta whenever it is read again.
+	if last := s.lastChapters.Load(); last != nil && slices.Equal(last.infos, infos) {
+		return slices.Clone(last.chapters)
+	}
 
-	for i := range out {
-		ch := &out[i]
-		ch.title = ch.Book.Title
-		if ch.info != nil && ch.info.Title != "" {
-			ch.title = ch.info.Title
+	out := make([]chapter, len(s.Books))
+	for i, b := range s.Books {
+		out[i] = chapter{Book: b, info: infos[i], title: b.Title}
+		if infos[i] != nil && infos[i].Title != "" {
+			out[i].title = infos[i].Title
 		}
 	}
 	// Before uniqueTitles: numbers are read from the titles as they are.
@@ -327,6 +344,7 @@ func (c *Catalog) chapters(s *Series) []chapter {
 	c.notes.report(s, "titles",
 		"chapters sharing a title were renamed so Suwayomi and Mihon keep them apart:",
 		uniqueTitles(out))
+	s.lastChapters.Store(&chapterList{infos: infos, chapters: slices.Clone(out)})
 	return out
 }
 

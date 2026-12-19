@@ -387,3 +387,35 @@ func TestSeriesMetaFromChapterWithoutCopies(t *testing.T) {
 		t.Errorf("meta = %+v", m)
 	}
 }
+
+func TestChapterListKeptUntilMetaChanges(t *testing.T) {
+	root, data, dir := infoLibrary(t)
+	c := infoCatalog(t, root, data)
+	s := c.current().series[0]
+	titles := func() []string {
+		var out []string
+		for _, ch := range c.chapters(s) {
+			out = append(out, ch.title)
+		}
+		return out
+	}
+
+	first := c.chapters(s)
+	first[0].title = "changed by a caller" // must not reach the kept list
+	if got, want := titles(), []string{"Title 1", "Title 2"}; !slices.Equal(got, want) {
+		t.Fatalf("second list: %q, want %q", got, want)
+	}
+	if last := s.lastChapters.Load(); last == nil {
+		t.Fatal("list not kept")
+	}
+
+	p := filepath.Join(dir, "2.cbz")
+	writeZip(t, p, "p.jpg", "x", "ComicInfo.xml", "<ComicInfo><Title>New</Title></ComicInfo>")
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(p, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := titles(), []string{"Title 1", "New"}; !slices.Equal(got, want) {
+		t.Fatalf("after a chapter changed: %q, want %q", got, want)
+	}
+}

@@ -57,6 +57,8 @@ type Series struct {
 	// the series, like Komga's per-library importComicInfoBook and
 	// importComicInfoSeries both off. A series ComicInfo.xml is still used.
 	IgnoreChapterMeta bool
+
+	lastChapters atomic.Pointer[chapterList] // see Catalog.chapters
 }
 
 // seriesMeta is what the API reports about a series. Title is the ComicInfo
