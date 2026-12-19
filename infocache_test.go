@@ -116,6 +116,36 @@ func TestInfosFailureNotSaved(t *testing.T) {
 	}
 }
 
+// A failed save leaves the metadata to save, so the next save (or the one on
+// stopping) writes it; the failure is logged once.
+func TestInfosSaveRetriedAfterFailure(t *testing.T) {
+	root, data, _ := infoLibrary(t)
+	c := infoCatalog(t, root, data)
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	// A folder where the file goes: the rename at the end of a save fails.
+	if err := os.MkdirAll(filepath.Join(c.infos.file, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.chapters(c.current().series[0]) // reads both chapters
+	c.infos.save()
+	c.infos.save()
+	if n := strings.Count(logs.String(), "could not save"); n != 1 {
+		t.Errorf("failure logged %d times, want 1: %q", n, logs.String())
+	}
+
+	os.RemoveAll(c.infos.file)
+	c.infos.save()
+	if !strings.Contains(logs.String(), "saved again") {
+		t.Errorf("recovery not logged: %q", logs.String())
+	}
+	if got := len(infoCatalog(t, root, data).infos.m); got != 2 {
+		t.Errorf("after a restart: %d chapters' metadata, want 2", got)
+	}
+}
+
 // Requests for a chapter that is being read wait for that result.
 func TestInfoReadOnce(t *testing.T) {
 	root, data, dir := infoLibrary(t)

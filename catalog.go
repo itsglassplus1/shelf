@@ -187,25 +187,47 @@ func (c *Catalog) watch() {
 }
 
 // checkForChanges rescans when a category or series folder changed since the
-// last scan. A failed rescan (e.g. a new name collision) is logged and the
-// previous index stays in use.
+// last scan. A failed rescan (e.g. a missing category) is logged and the
+// previous index stays in use; series that could not be used are logged and
+// the rest of the library is updated (see refreshLocked).
 func (c *Catalog) checkForChanges() {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 	if !c.changed() && c.lastError == "" {
 		return
 	}
-	// While a rescan error is outstanding, retry on every check, but only log
-	// when the error changes or goes away.
-	if err := c.refreshLocked(); err != nil {
-		if msg := err.Error(); msg != c.lastError {
-			log.Printf("ERROR: rescan failed, keeping previous library state:\n%v", err)
-			c.lastError = msg
-		}
-	} else if c.lastError != "" {
-		log.Printf("rescan: problem resolved, library updated")
-		c.lastError = ""
+	// While a problem is outstanding, retry on every check: fixing it (say,
+	// a folder's permissions) needn't change any mtime watched.
+	skipped, err := c.refreshLocked()
+	if err != nil {
+		c.noteProblem("ERROR: rescan failed, keeping previous library state:\n" + err.Error())
+		return
 	}
+	c.noteSkipped(skipped)
+}
+
+// noteSkipped logs the series a scan could not use, or that the problem is
+// resolved (see noteProblem).
+func (c *Catalog) noteSkipped(skipped error) {
+	msg := ""
+	if skipped != nil {
+		msg = "ERROR: some series folders could not be used; the rest of the library is up to date:\n" + skipped.Error()
+	}
+	c.noteProblem(msg)
+}
+
+// noteProblem logs msg if it differs from the last problem logged, or that
+// the problem is resolved if msg is "". Called with refreshMu held.
+func (c *Catalog) noteProblem(msg string) {
+	if msg == c.lastError {
+		return
+	}
+	if msg != "" {
+		log.Print(msg)
+	} else {
+		log.Printf("rescan: problem resolved, library updated")
+	}
+	c.lastError = msg
 }
 
 func (c *Catalog) changed() bool {
@@ -241,16 +263,31 @@ func (s *Series) metaUnchanged() bool {
 	return !s.MetaMtime.IsZero() && fi.ModTime().Equal(s.MetaMtime)
 }
 
+// refresh scans the library (see refreshLocked). It returns an error, and
+// changes nothing, only for a problem with the categories; series that
+// could not be used are logged.
 func (c *Catalog) refresh() error {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
-	return c.refreshLocked()
+	skipped, err := c.refreshLocked()
+	if err == nil {
+		c.noteSkipped(skipped)
+	}
+	return err
 }
 
-// refreshLocked builds a complete new index and swaps it in only if it is
-// valid. Series whose folder is unchanged are reused without rescanning.
-func (c *Catalog) refreshLocked() error {
-	var errs []error
+// refreshLocked builds a new index and swaps it in. Series whose folder is
+// unchanged are reused without rescanning.
+//
+// A problem with the categories (missing, unreadable, listed twice, nested)
+// returns err and keeps the previous index whole: with a drive unmounted,
+// say, clients would otherwise see every series in it deleted. A problem
+// with a series doesn't hold up the rest, and is returned in skipped:
+//   - a series folder that can't be read keeps its previous version, if any;
+//   - of series sharing a name (IDs derive from it), the one already in the
+//     library is kept, else the first in category order.
+func (c *Catalog) refreshLocked() (skipped, err error) {
+	var errs, skips []error
 	old := c.current()
 	prev := map[string]*Series{}
 	if old != nil {
@@ -279,8 +316,14 @@ func (c *Catalog) refreshLocked() error {
 		}
 	}
 
-	origin := map[string]string{} // series name -> dir, for collision messages
-	copied := 0                   // ComicInfo.xml copies made during this scan
+	// The series folders of every category, before any is scanned, so a
+	// name collision is settled the same way whichever category it is in.
+	type folder struct {
+		name, dir  string
+		lib        *Library
+		ignoreMeta bool
+	}
+	var folders []folder
 	for _, cat := range c.cfg.categories {
 		dir := filepath.Join(c.cfg.root, cat)
 		ignoreMeta := c.cfg.chapterMetaIgnored(cat)
@@ -303,49 +346,87 @@ func (c *Catalog) refreshLocked() error {
 			if ignoredName(name) || !isDirEntryDir(dir, e) {
 				continue // loose files in a category are ignored
 			}
-			sdir := filepath.Join(dir, name)
-			if other, dup := origin[name]; dup {
-				errs = append(errs, fmt.Errorf("series name collision for %q:\n    %s\n    %s", name, other, sdir))
-				continue
-			}
-			origin[name] = sdir
+			folders = append(folders, folder{name, filepath.Join(dir, name), lib, ignoreMeta})
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
 
-			sfi, err := os.Stat(sdir)
-			if err != nil {
-				errs = append(errs, err)
+	// Settle name collisions: keep the series already in the library, else
+	// the first.
+	dirs := map[string][]string{} // series name -> its folders, in order
+	for _, f := range folders {
+		dirs[f.name] = append(dirs[f.name], f.dir)
+	}
+	keep := map[string]string{} // series name -> the folder used
+	for _, f := range folders { // in order, so the log message is the same every time
+		name, ds := f.name, dirs[f.name]
+		if _, done := keep[name]; done {
+			continue
+		}
+		keep[name] = ds[0]
+		for _, d := range ds {
+			if prev[d] != nil {
+				keep[name] = d
+				break
+			}
+		}
+		if len(ds) > 1 {
+			var others []string
+			for _, d := range ds {
+				if d != keep[name] {
+					others = append(others, "    "+d)
+				}
+			}
+			skips = append(skips, fmt.Errorf("series name collision for %q (names must be unique across categories): serving\n    %s\n  and skipping\n%s",
+				name, keep[name], strings.Join(others, "\n")))
+		}
+	}
+
+	copied := 0 // ComicInfo.xml copies made during this scan
+	for _, f := range folders {
+		if keep[f.name] != f.dir {
+			continue
+		}
+		p := prev[f.dir] // same folder, so same category
+		var s *Series
+		sfi, err := os.Stat(f.dir)
+		switch {
+		case err != nil:
+		case p != nil && p.DirMtime.Equal(sfi.ModTime()) && p.metaUnchanged():
+			s = p // unchanged: reuse
+		default:
+			s, err = scanSeries(f.dir, f.name, f.lib.ID, sfi.ModTime(), f.ignoreMeta, c.seriesRoot, c.chapterInfo)
+		}
+		if err != nil {
+			if p == nil {
+				skips = append(skips, fmt.Errorf("skipping series %q: %w", f.name, err))
 				continue
 			}
-			var s *Series
-			if p, ok := prev[sdir]; ok && p.DirMtime.Equal(sfi.ModTime()) && p.LibraryID == lib.ID && p.metaUnchanged() {
-				s = p // unchanged: reuse
-			} else if s, err = scanSeries(sdir, name, lib.ID, sfi.ModTime(), ignoreMeta, c.seriesRoot, c.chapterInfo); err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			if s.metaCopied {
-				copied++
-				s.metaCopied = false
-			}
-			idx.series = append(idx.series, s)
-			idx.seriesByID[s.ID] = s
-			for _, b := range s.Books {
-				idx.booksByID[b.ID] = b
-			}
+			skips = append(skips, fmt.Errorf("series %q kept as it was: %w", f.name, err))
+			s = p
+		}
+		if s.metaCopied {
+			copied++
+			s.metaCopied = false
+		}
+		idx.series = append(idx.series, s)
+		idx.seriesByID[s.ID] = s
+		for _, b := range s.Books {
+			idx.booksByID[b.ID] = b
 		}
 	}
 
 	if copied > 0 {
 		log.Printf("series: copied ComicInfo.xml from a chapter for %d series", copied)
 	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
 	sortByTitle(idx.series)
 	c.mu.Lock()
 	c.idx = idx
 	c.mu.Unlock()
 	c.pruneInfos(idx.booksByID)
-	return nil
+	return errors.Join(skips...), nil
 }
 
 // systemFolders are folders NAS systems and filesystems put in shared

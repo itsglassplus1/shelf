@@ -131,11 +131,17 @@ Inside a series:
   extension or with an unknown one are recognized by their contents.
 - Hidden files and NAS folders (`@eaDir`, `#recycle`, `@Recycle`) are ignored.
 - Changes appear within seconds while shelf is in use.
-- Series folder names must be unique across categories.
-- If two series share a name, a category is missing, or a series folder can't
-  be read, shelf won't start. If it happens while shelf is running, it keeps
-  serving the library as it was until the problem is fixed. The log says
-  which.
+- Series folder names must be unique across categories. If two share a name,
+  shelf serves the one it already had (on the first start, the one in the
+  category listed first) and skips the other.
+- A series folder that can't be read is served as it was, or skipped if it
+  is new. The rest of the library stays up to date, and shelf picks the
+  series up once it can read it.
+- If a category is missing or can't be read, shelf won't start. If it happens
+  while shelf is running, it keeps serving the whole library as it was until
+  the problem is fixed, so an unplugged drive doesn't look to Mihon or
+  Suwayomi like every series was deleted.
+- The log says what was skipped or kept, once, and again when it's fixed.
 
 ## Metadata and covers
 

@@ -73,6 +73,7 @@ type infoCache struct {
 
 	reading keyedMutex     // one read per chapter; others wanting it wait for the result
 	saveMu  sync.Mutex     // one save at a time
+	failing bool           // the last save failed (logged once); under saveMu
 	pending sync.WaitGroup // saves started by saveSoon (tests wait for them)
 }
 
@@ -139,8 +140,20 @@ func (ic *infoCache) save() {
 		err = writeAtomic(filepath.Dir(ic.file), filepath.Base(ic.file), bytes.NewReader(data))
 	}
 	if err != nil {
-		// Tried again when the next chapter is read.
-		log.Printf("WARN: could not save chapter metadata: %v", err)
+		// Still to save: tried again with the next chapter list, the next
+		// background save, and on stopping.
+		ic.mu.Lock()
+		ic.dirty = true
+		ic.mu.Unlock()
+		if !ic.failing { // the error names a new temporary file every time
+			log.Printf("WARN: could not save chapter metadata (retried, not logged again until it works): %v", err)
+			ic.failing = true
+		}
+		return
+	}
+	if ic.failing {
+		log.Printf("chapter metadata saved again")
+		ic.failing = false
 	}
 }
 

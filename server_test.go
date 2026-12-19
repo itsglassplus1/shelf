@@ -252,7 +252,6 @@ func TestStartupRejectsBadLibrary(t *testing.T) {
 	os.MkdirAll(filepath.Join(root, "b", "Dup"), 0o755)
 	data := t.TempDir()
 	for _, cats := range [][]string{
-		{"a", "b"},       // series name collision
 		{"a", "missing"}, // missing category
 		{"a", "a"},       // listed twice
 		{"a", "a/Dup"},   // nested
@@ -262,6 +261,28 @@ func TestStartupRejectsBadLibrary(t *testing.T) {
 		if err := cat.refresh(); err == nil {
 			t.Errorf("categories %q: expected the scan to fail", cats)
 		}
+	}
+}
+
+// A series name collision doesn't stop shelf: the first is served and the
+// problem logged (and retried, see TestRescanCollisionSkipsOnlyThatSeries).
+func TestStartupWithCollision(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	root, data := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(root, "a", "Dup"), 0o755)
+	os.MkdirAll(filepath.Join(root, "b", "Dup"), 0o755)
+	cat := newCatalog(config{root: root, categories: []string{"a", "b"},
+		cacheDir: filepath.Join(data, "cache"), seriesDir: filepath.Join(data, "series"), cacheMax: 1 << 20})
+	if err := cat.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if s := cat.current().series; len(s) != 1 || s[0].Dir != filepath.Join(root, "a", "Dup") {
+		t.Errorf("series: %d, want a/Dup only", len(s))
+	}
+	if !strings.Contains(logs.String(), `collision for "Dup"`) || cat.lastError == "" {
+		t.Errorf("collision not logged or not retried: %q", logs.String())
 	}
 }
 
