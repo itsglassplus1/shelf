@@ -86,7 +86,7 @@ type Book struct {
 // swaps it in whole, so a request sees one consistent library throughout.
 type index struct {
 	libs       []*Library
-	series     []*Series
+	series     []*Series // in title order (see sortByTitle)
 	seriesByID map[string]*Series
 	booksByID  map[string]*Book
 	catMtimes  map[string]time.Time // category dir -> mtime when scanned
@@ -340,6 +340,7 @@ func (c *Catalog) refreshLocked() error {
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
+	sortByTitle(idx.series)
 	c.mu.Lock()
 	c.idx = idx
 	c.mu.Unlock()

@@ -294,6 +294,8 @@ func TestSortSeries(t *testing.T) {
 			{Name: "a", Meta: seriesMeta{Title: "Chapter 10"}, Created: day(3), Modified: day(1)},
 			{Name: "b", Meta: seriesMeta{Title: "chapter 2"}, Created: day(1), Modified: day(3)},
 			{Name: "c", Meta: seriesMeta{Title: "Banana"}, Created: day(2), Modified: day(2)},
+			{Name: "d", Meta: seriesMeta{Title: "Banana"}, Created: day(4), Modified: day(4)},
+			{Name: "e", Meta: seriesMeta{Title: "banana"}, Created: day(5), Modified: day(5)},
 		}
 	}
 	order := func(l []*Series) (s string) {
@@ -303,15 +305,17 @@ func TestSortSeries(t *testing.T) {
 		return
 	}
 	for sortParam, want := range map[string]string{
-		"metadata.titleSort,asc":  "cba", // natural, ignoring case
-		"metadata.titleSort,desc": "abc",
-		"relevance,asc":           "cba",
-		"":                        "cba",
-		"createdDate,asc":         "bca",
-		"createdDate,desc":        "acb",
-		"lastModifiedDate,desc":   "bca", // the extension's Latest
+		// Natural, ignoring case; same title: in index order.
+		"metadata.titleSort,asc":  "cdeba",
+		"metadata.titleSort,desc": "abecd",
+		"relevance,asc":           "cdeba",
+		"":                        "cdeba",
+		"createdDate,asc":         "bcade",
+		"createdDate,desc":        "edacb",
+		"lastModifiedDate,desc":   "edbca", // the extension's Latest
 	} {
 		l := mk()
+		sortByTitle(l) // as the index keeps them
 		sortSeries(l, sortParam)
 		if got := order(l); got != want {
 			t.Errorf("sort %q: %s, want %s", sortParam, got, want)
@@ -319,10 +323,11 @@ func TestSortSeries(t *testing.T) {
 	}
 	// Random: a permutation, the same on every call (for paging).
 	a, b := mk(), mk()
+	sortByTitle(a)
+	sortByTitle(b)
 	sortSeries(a, "random,asc")
 	sortSeries(b, "random,asc")
-	if order(a) != order(b) || len(order(a)) != 3 || !strings.ContainsRune(order(a), 'a') ||
-		!strings.ContainsRune(order(a), 'b') || !strings.ContainsRune(order(a), 'c') {
+	if s := order(a); s != order(b) || len(s) != 5 || strings.Trim("abcde", s) != "" {
 		t.Errorf("random: %s then %s, want the same permutation", order(a), order(b))
 	}
 }

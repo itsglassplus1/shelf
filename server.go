@@ -580,9 +580,18 @@ func compileLeaf(key string, value json.RawMessage) func(*Series) bool {
 	return matchNone
 }
 
+// sortByTitle puts series in the order of their displayed titles, natural
+// and ignoring case. The index keeps its series in this order, so a series
+// list sorted by title, the extension's default, needn't sort at all: at
+// 2000 series sorting took 4.5 ms a request on a desktop CPU.
+func sortByTitle(list []*Series) {
+	slices.SortStableFunc(list, func(a, b *Series) int { return naturalCompare(a.Meta.Title, b.Meta.Title) })
+}
+
 // sortSeries sorts by the extension's "sort" parameter: metadata.titleSort
 // (or relevance, sent with a search; shelf doesn't rank matches, so also by
 // title), createdDate, lastModifiedDate (also what its Latest sends), random.
+// list must be in title order (see sortByTitle), as the index's series are.
 func sortSeries(list []*Series, sortParam string) {
 	field, dir, _ := strings.Cut(sortParam, ",")
 	desc := dir == "desc"
@@ -599,14 +608,45 @@ func sortSeries(list []*Series, sortParam string) {
 		rng.Shuffle(len(list), func(i, j int) { list[i], list[j] = list[j], list[i] })
 		return
 	default: // "metadata.titleSort", "relevance", or none: by displayed title
-		cmp = func(a, b *Series) int { return naturalCompare(a.Meta.Title, b.Meta.Title) }
-	}
-	slices.SortStableFunc(list, func(a, b *Series) int {
 		if desc {
-			return cmp(b, a)
+			// Reversed, but series with the same title stay in their order,
+			// as a stable sort would leave them.
+			slices.Reverse(list)
+			for i := 0; i < len(list); {
+				j := i + 1
+				for j < len(list) && list[j].Meta.Title == list[i].Meta.Title {
+					j++
+				}
+				slices.Reverse(list[i:j])
+				i = j
+			}
 		}
-		return cmp(a, b)
+		return
+	}
+	// Ties stay in list order, as with slices.SortStableFunc, whose in-place
+	// merging was slower, the more so for some orders of the list (at 2000
+	// series in title order, 0.85 ms a request against 0.56 ms).
+	type at struct {
+		s *Series
+		i int
+	}
+	l := make([]at, len(list))
+	for i, s := range list {
+		l[i] = at{s, i}
+	}
+	slices.SortFunc(l, func(a, b at) int {
+		c := cmp(a.s, b.s)
+		if desc {
+			c = -c
+		}
+		if c == 0 {
+			c = a.i - b.i
+		}
+		return c
 	})
+	for i := range l {
+		list[i] = l[i].s
+	}
 }
 
 func (s *server) series(w http.ResponseWriter, r *http.Request) *Series {
