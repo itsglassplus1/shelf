@@ -51,9 +51,9 @@ func testChapters(files []string, titles, numbers []string) []chapter {
 	out := make([]chapter, len(files))
 	for i, f := range files {
 		b := &Book{Title: strings.TrimSuffix(f, ".cbz"), Path: "/lib/S/" + f, Number: i + 1}
-		var info *comicInfo
+		var info *chapterMeta
 		if titles[i] != "-" || numbers[i] != "-" {
-			info = &comicInfo{}
+			info = &chapterMeta{}
 			if titles[i] != "-" {
 				info.Title = titles[i]
 			}

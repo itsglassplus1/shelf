@@ -284,7 +284,7 @@ func readBookComicInfo(b *Book) (*comicInfo, error) {
 // chapter is a book plus its ComicInfo (nil if none), displayed title and number.
 type chapter struct {
 	*Book
-	info      *comicInfo
+	info      *chapterMeta
 	title     string
 	number    float64
 	numberStr string
@@ -311,7 +311,7 @@ func (c *Catalog) chapters(s *Series) []chapter {
 		}(i, b)
 	}
 	wg.Wait()
-	c.infos.save()
+	c.infos.saveSoon() // what was read, in the background
 
 	for i := range out {
 		ch := &out[i]

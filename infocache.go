@@ -18,30 +18,62 @@ import (
 // is read in the background (see warmInfos).
 
 // infoVersion is saved in chapters.json. Raise it when the same file would
-// give a different comicInfo (parsing, or the struct's fields), so metadata
-// saved by an older shelf is read again.
+// give a different chapterMeta (parsing, or the struct's fields), so
+// metadata saved by an older shelf is read again.
 const infoVersion = 1
 
 // infoSaveInterval is how often chapters.json is saved during warmInfos, so
-// that a restart doesn't lose all of a long run.
-const infoSaveInterval = 10 * time.Second
+// that a restart doesn't lose all of a long run. Each save writes the whole
+// file (14 MB for 50,000 chapters), so more often would mean gigabytes an
+// hour written to an SD card during a first start.
+const infoSaveInterval = time.Minute
+
+// infoSaveDelay is how long saveSoon waits before saving, so the chapters
+// read during a library update (a chapter list per series, in a row) are
+// saved together. A variable for tests.
+var infoSaveDelay = 5 * time.Second
 
 type cachedInfo struct {
-	ModTime time.Time  `json:"modTime"`
-	Size    int64      `json:"size"`
-	Info    *comicInfo `json:"info"` // nil: chapter has no (readable) ComicInfo
-	failed  bool       // reading failed: not saved, so tried again after a restart
+	ModTime time.Time    `json:"modTime"`
+	Size    int64        `json:"size"`
+	Info    *chapterMeta `json:"info"` // nil: chapter has no (readable) ComicInfo
+	failed  bool         // reading failed: not saved, so tried again after a restart
+}
+
+// chapterMeta is what is kept of a chapter's ComicInfo (or EPUB metadata):
+// what its chapter list entry shows. The series fields Mihon and Suwayomi
+// write into every chapter (summary, genres and so on) are not kept: they
+// were most of chapters.json and of the memory it takes, and the series
+// gets them from its own ComicInfo.xml or the copy (see Series.loadMeta).
+// The JSON names are those of comicInfo's fields, so a chapters.json that
+// still has them loads as is, and is saved without them.
+type chapterMeta struct {
+	Title       string      `json:",omitempty"`
+	Number      string      `json:",omitempty"`
+	Authors     []authorDTO `json:",omitempty"` // creators (not translators)
+	Translators []string    `json:",omitempty"`
+	ReleaseDate string      `json:",omitempty"` // YYYY-MM-DD or ""
+}
+
+func chapterMetaOf(ci *comicInfo) *chapterMeta {
+	if ci == nil {
+		return nil
+	}
+	return &chapterMeta{Title: ci.Title, Number: ci.Number, Authors: ci.Authors,
+		Translators: ci.Translators, ReleaseDate: ci.ReleaseDate}
 }
 
 type infoCache struct {
 	file string // <data>/chapters.json; "" = memory only
 
-	mu    sync.Mutex
-	m     map[string]*cachedInfo // by book ID; entries are never modified
-	dirty bool                   // m has entries the file doesn't
+	mu         sync.Mutex
+	m          map[string]*cachedInfo // by book ID; entries are never modified
+	dirty      bool                   // m has entries the file doesn't
+	saveQueued bool                   // saveSoon has a save waiting
 
-	reading keyedMutex // one read per chapter; others wanting it wait for the result
-	saveMu  sync.Mutex // one save at a time
+	reading keyedMutex     // one read per chapter; others wanting it wait for the result
+	saveMu  sync.Mutex     // one save at a time
+	pending sync.WaitGroup // saves started by saveSoon (tests wait for them)
 }
 
 // infoFile is the content of chapters.json.
@@ -112,6 +144,32 @@ func (ic *infoCache) save() {
 	}
 }
 
+// saveSoon saves in the background after infoSaveDelay, unless a save is
+// already waiting, so a request never waits for one: saving 50,000
+// chapters takes a tenth of a second on a desktop CPU, several times that
+// on a small board.
+func (ic *infoCache) saveSoon() {
+	if ic.file == "" {
+		return
+	}
+	ic.mu.Lock()
+	defer ic.mu.Unlock()
+	if !ic.dirty || ic.saveQueued {
+		return
+	}
+	ic.saveQueued = true
+	ic.pending.Add(1)
+	delay := infoSaveDelay
+	go func() {
+		defer ic.pending.Done()
+		time.Sleep(delay)
+		ic.mu.Lock()
+		ic.saveQueued = false
+		ic.mu.Unlock()
+		ic.save()
+	}()
+}
+
 // get returns b's metadata if it was read from the file with this mtime and
 // size, else nil.
 func (ic *infoCache) get(b *Book, mod time.Time, size int64) *cachedInfo {
@@ -132,9 +190,10 @@ func infoStamp(b *Book) (mod time.Time, size int64) {
 	return mod, size
 }
 
-// chapterInfo returns a chapter's ComicInfo (or nil), re-reading it only when
-// its source file changed. If it is already being read, it waits for that.
-func (c *Catalog) chapterInfo(b *Book) *comicInfo {
+// chapterInfo returns what is kept of a chapter's ComicInfo (or nil if it
+// has none), re-reading it only when its source file changed. If it is
+// already being read, it waits for that.
+func (c *Catalog) chapterInfo(b *Book) *chapterMeta {
 	mod, size := infoStamp(b)
 	if e := c.infos.get(b, mod, size); e != nil {
 		return e.Info
@@ -152,7 +211,7 @@ func (c *Catalog) chapterInfo(b *Book) *comicInfo {
 			log.Printf("WARN: ignoring unreadable ComicInfo in %s: %v", b.Path, err)
 			e.failed = true
 		} else {
-			e.Info = info
+			e.Info = chapterMetaOf(info)
 		}
 	}
 	c.infos.mu.Lock()

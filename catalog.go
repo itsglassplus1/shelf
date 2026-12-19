@@ -381,7 +381,7 @@ var chapterExts = map[string]bool{
 // scanSeries reads one series folder: sub-folders and chapterExts archives are
 // its chapters, the first cover.* its cover, and ComicInfo.xml its metadata
 // (see loadMeta). Anything else in the folder is ignored.
-func scanSeries(dir, name, libID string, mtime time.Time, ignoreMeta bool, seriesRoot string, chapterInfo func(*Book) *comicInfo) (*Series, error) {
+func scanSeries(dir, name, libID string, mtime time.Time, ignoreMeta bool, seriesRoot string, chapterInfo func(*Book) *chapterMeta) (*Series, error) {
 	s := &Series{
 		ID: makeID("series", name), Name: name, Dir: dir, LibraryID: libID,
 		DirMtime: mtime, Created: mtime, Modified: mtime, IgnoreChapterMeta: ignoreMeta,
@@ -448,7 +448,7 @@ func scanSeries(dir, name, libID string, mtime time.Time, ignoreMeta bool, serie
 // without metadata doesn't read its chapters again on every start.
 //
 // Unreadable files are logged and ignored.
-func (s *Series) loadMeta(seriesRoot string, chapterInfo func(*Book) *comicInfo) {
+func (s *Series) loadMeta(seriesRoot string, chapterInfo func(*Book) *chapterMeta) {
 	var raw []byte
 	var err error
 	var parsed *comicInfo // case (3) with an EPUB, or with copies disabled
@@ -481,7 +481,9 @@ func (s *Series) loadMeta(seriesRoot string, chapterInfo func(*Book) *comicInfo)
 			if src == nil {
 				src = newest
 			}
-			s.MetaSrc, parsed = comicInfoSource(src), chapterInfo(src)
+			// Read again: the cache keeps only the chapter fields.
+			s.MetaSrc = comicInfoSource(src)
+			parsed, err = readBookComicInfo(src)
 			break
 		}
 		if src == nil { // none, or unreadable (logged there)
@@ -537,7 +539,7 @@ func (s *Series) loadMeta(seriesRoot string, chapterInfo func(*Book) *comicInfo)
 
 // newestWithComicInfo returns the newest chapter that has a ComicInfo.xml,
 // or nil. EPUBs are skipped: their metadata comes from the package document.
-func (s *Series) newestWithComicInfo(chapterInfo func(*Book) *comicInfo) *Book {
+func (s *Series) newestWithComicInfo(chapterInfo func(*Book) *chapterMeta) *Book {
 	for i := len(s.Books) - 1; i >= 0; i-- {
 		if b := s.Books[i]; !isEpub(b) && chapterInfo(b) != nil {
 			return b

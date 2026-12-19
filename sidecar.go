@@ -56,8 +56,10 @@ func (c *Catalog) logUnusedSeriesFolders() {
 }
 
 // writeAtomic writes r to dir/name via a temp file, so readers never see a
-// partial file. The file is readable only by its owner (os.CreateTemp's
-// 0600), which the credentials file relies on.
+// partial file. The data is flushed to disk before the rename, so a power
+// cut can't leave an empty file in place of the old one (chapters.json can
+// take hours to read again from a hard disk). The file is readable only by
+// its owner (os.CreateTemp's 0600), which the credentials file relies on.
 func writeAtomic(dir, name string, r io.Reader) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -67,6 +69,9 @@ func writeAtomic(dir, name string, r io.Reader) error {
 		return err
 	}
 	_, err = io.Copy(tmp, r)
+	if err == nil {
+		err = tmp.Sync()
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}

@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -56,6 +59,8 @@ func replaceKeepingStamp(t *testing.T, p string) {
 }
 
 func TestInfosSurviveRestart(t *testing.T) {
+	defer func(d time.Duration) { infoSaveDelay = d }(infoSaveDelay)
+	infoSaveDelay = 0
 	root, data, dir := infoLibrary(t)
 	infoCatalog(t, root, data).warmInfos()
 
@@ -71,7 +76,8 @@ func TestInfosSurviveRestart(t *testing.T) {
 		t.Errorf("changed chapter: %q", chs[1].title)
 	}
 
-	// Listing saved the changed chapter too.
+	// Listing saved the changed chapter too, in the background.
+	c.infos.pending.Wait()
 	replaceKeepingStamp(t, filepath.Join(dir, "2.cbz"))
 	c = infoCatalog(t, root, data)
 	if got := c.chapters(c.current().series[0])[1].title; got != "Changed title" {
@@ -117,14 +123,14 @@ func TestInfoReadOnce(t *testing.T) {
 	b := c.current().series[0].Books[0]
 
 	unlock := c.infos.reading.lock(b.ID) // as if a read were under way
-	got := make([]*comicInfo, 5)
+	got := make([]*chapterMeta, 5)
 	var wg sync.WaitGroup
 	for i := range got {
 		wg.Add(1)
 		go func() { defer wg.Done(); got[i] = c.chapterInfo(b) }()
 	}
 	time.Sleep(50 * time.Millisecond)
-	want := &comicInfo{Title: "from the first read"}
+	want := &chapterMeta{Title: "from the first read"}
 	mod, size := infoStamp(b)
 	c.infos.mu.Lock()
 	c.infos.m[b.ID] = &cachedInfo{ModTime: mod, Size: size, Info: want}
@@ -301,5 +307,83 @@ func TestSeriesMetaPrefersComicInfoOverEpub(t *testing.T) {
 	s := infoCatalog(t, root, data).current().series[0]
 	if s.Meta.Title != "Real 2" {
 		t.Errorf("meta = %+v, want chapter 2's ComicInfo", s.Meta)
+	}
+}
+
+// A chapters.json saved with every chapter's whole ComicInfo (before only
+// the chapter fields were kept) loads as is, and is saved without the
+// series fields.
+func TestInfosOldFileLoads(t *testing.T) {
+	root, data, dir := infoLibrary(t)
+	c := infoCatalog(t, root, data)
+	type oldEntry struct {
+		ModTime time.Time  `json:"modTime"`
+		Size    int64      `json:"size"`
+		Info    *comicInfo `json:"info"`
+	}
+	chapters := map[string]oldEntry{}
+	for i, b := range c.current().series[0].Books {
+		mod, size := infoStamp(b)
+		chapters[b.ID] = oldEntry{mod, size, &comicInfo{
+			Title: fmt.Sprint("Old ", i+1), Number: fmt.Sprint(i + 7), Series: "Series", Summary: "A summary",
+			Genres: []string{"Drama"}, Tags: []string{}, Translators: []string{"Scans"}, ReleaseDate: "2020-01-02",
+			Authors: []authorDTO{{Name: "W", Role: "writer"}},
+		}}
+	}
+	data1, err := json.Marshal(map[string]any{"version": infoVersion, "chapters": chapters})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(data, "chapters.json")
+	if err := os.WriteFile(file, data1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"1", "2"} {
+		replaceKeepingStamp(t, filepath.Join(dir, n+".cbz")) // only the file can tell now
+	}
+
+	c = infoCatalog(t, root, data)
+	chs := c.chapters(c.current().series[0])
+	for i, ch := range chs {
+		want := chapterMeta{Title: fmt.Sprint("Old ", i+1), Number: fmt.Sprint(i + 7), Translators: []string{"Scans"},
+			ReleaseDate: "2020-01-02", Authors: []authorDTO{{Name: "W", Role: "writer"}}}
+		if ch.info == nil || !reflect.DeepEqual(*ch.info, want) {
+			t.Errorf("chapter %d: %+v, want %+v", i+1, ch.info, want)
+		}
+	}
+	c.infos.mu.Lock()
+	c.infos.dirty = true
+	c.infos.mu.Unlock()
+	c.infos.save()
+	saved, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(saved); strings.Contains(s, "Summary") || strings.Contains(s, "Drama") || !strings.Contains(s, "Old 1") {
+		t.Errorf("saved: %s", s)
+	}
+}
+
+// With copies disabled (data folder unusable), a series takes all of its
+// metadata from the newest chapter's ComicInfo.xml, though chapters.json
+// keeps only the chapter fields.
+func TestSeriesMetaFromChapterWithoutCopies(t *testing.T) {
+	root, data := t.TempDir(), t.TempDir()
+	dir := filepath.Join(root, "c", "S")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeZip(t, filepath.Join(dir, "1.cbz"), "p.jpg", "x")
+	writeZip(t, filepath.Join(dir, "2.cbz"), "p.jpg", "x", "ComicInfo.xml",
+		"<ComicInfo><Title>T</Title><Series>Real</Series><Summary>Sum</Summary><Genre>Drama</Genre><Writer>W</Writer></ComicInfo>")
+	c := newCatalog(config{root: root, categories: []string{"c"}, cacheDir: filepath.Join(data, "cache"),
+		seriesDir: filepath.Join(data, "series"), infoFile: filepath.Join(data, "chapters.json"), cacheMax: 1 << 20})
+	c.seriesRoot = "" // copies disabled
+	if err := c.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	m := c.current().series[0].Meta
+	if m.Title != "Real" || m.Summary != "Sum" || !slices.Equal(m.Genres, []string{"Drama"}) || len(m.Authors) != 1 {
+		t.Errorf("meta = %+v", m)
 	}
 }
