@@ -83,6 +83,7 @@ type seriesDTO struct {
 	LastModified     string            `json:"lastModified"`
 	FileLastModified string            `json:"fileLastModified"`
 	BooksCount       int               `json:"booksCount"`
+	Oneshot          bool              `json:"oneshot"`
 	Metadata         seriesMetadataDTO `json:"metadata"`
 	BooksMetadata    booksMetadataDTO  `json:"booksMetadata"`
 }
@@ -126,6 +127,7 @@ type bookDTO struct {
 	Size             string          `json:"size"`
 	Media            mediaDTO        `json:"media"`
 	Metadata         bookMetadataDTO `json:"metadata"`
+	Oneshot          bool            `json:"oneshot"`
 }
 
 type pageDTO struct {
@@ -152,7 +154,7 @@ func toSeriesDTO(s *Series) seriesDTO {
 	return seriesDTO{
 		ID: s.ID, LibraryID: s.LibraryID, Name: s.Name,
 		Created: ts(s.Created), LastModified: ts(s.Modified), FileLastModified: ts(s.DirMtime),
-		BooksCount: len(s.Books),
+		BooksCount: len(s.Books), Oneshot: s.Oneshot,
 		Metadata: seriesMetadataDTO{
 			Status: status, Created: ts(s.Created), LastModified: ts(s.Modified),
 			Title: m.Title, TitleSort: m.Title, Summary: m.Summary, Publisher: m.Publisher,
@@ -228,6 +230,7 @@ func toBookDTO(ch chapter) bookDTO {
 			Title: ch.title, Number: ch.numberStr, NumberSort: ch.number,
 			ReleaseDate: releaseDate, Authors: authors, Tags: []string{},
 		},
+		Oneshot: b.Series.Oneshot,
 	}
 }
 

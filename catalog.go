@@ -34,9 +34,11 @@ type Library struct {
 	ID, Name, Path string
 }
 
-// Series is a folder directly inside a category. Its ID derives from the
-// folder name alone: moving it to another category keeps it, renaming the
-// folder makes a new series to clients.
+// Series is a folder directly inside a category, or a oneshot: a chapter in
+// a category's _oneshots folder, served as a series of its own. Its ID
+// derives from the folder name alone (a oneshot's: its name without the
+// extension): moving it to another category keeps it, renaming the folder
+// makes a new series to clients.
 type Series struct {
 	ID, Name, Dir, LibraryID string
 	Cover                    string    // path to cover.<ext> in the series folder, or ""
@@ -57,6 +59,10 @@ type Series struct {
 	// the series, like Komga's per-library importComicInfoBook and
 	// importComicInfoSeries both off. A series ComicInfo.xml is still used.
 	IgnoreChapterMeta bool
+
+	// Oneshot: Dir is the chapter itself (an archive or a folder of
+	// images), DirMtime its mtime, and Books that one chapter.
+	Oneshot bool
 
 	lastChapters atomic.Pointer[chapterList] // see Catalog.chapters
 }
@@ -322,6 +328,7 @@ func (c *Catalog) refreshLocked() (skipped, err error) {
 		name, dir  string
 		lib        *Library
 		ignoreMeta bool
+		oneshot    bool // dir is a chapter in the category's _oneshots folder
 	}
 	var folders []folder
 	for _, cat := range c.cfg.categories {
@@ -346,7 +353,34 @@ func (c *Catalog) refreshLocked() (skipped, err error) {
 			if ignoredName(name) || !isDirEntryDir(dir, e) {
 				continue // loose files in a category are ignored
 			}
-			folders = append(folders, folder{name, filepath.Join(dir, name), lib, ignoreMeta})
+			if !strings.EqualFold(name, oneshotsFolder) {
+				folders = append(folders, folder{name, filepath.Join(dir, name), lib, ignoreMeta, false})
+				continue
+			}
+			// Its chapters are series of their own. Unreadable: an error
+			// like an unreadable category, so its oneshots don't vanish.
+			odir := filepath.Join(dir, name)
+			ofi, err := os.Stat(odir)
+			var oentries []os.DirEntry
+			if err == nil {
+				oentries, err = os.ReadDir(odir)
+			}
+			if err != nil {
+				errs = append(errs, fmt.Errorf("reading %s: %w", odir, err))
+				continue
+			}
+			idx.catMtimes[odir] = ofi.ModTime() // chapters added or removed
+			for _, oe := range oentries {
+				oname := oe.Name()
+				if ignoredName(oname) {
+					continue
+				}
+				if isDirEntryDir(odir, oe) {
+					folders = append(folders, folder{oname, filepath.Join(odir, oname), lib, ignoreMeta, true})
+				} else if ext := path.Ext(oname); chapterExts[strings.ToLower(ext)] {
+					folders = append(folders, folder{strings.TrimSuffix(oname, ext), filepath.Join(odir, oname), lib, ignoreMeta, true})
+				}
+			}
 		}
 	}
 	if len(errs) > 0 {
@@ -396,6 +430,8 @@ func (c *Catalog) refreshLocked() (skipped, err error) {
 		case err != nil:
 		case p != nil && p.DirMtime.Equal(sfi.ModTime()) && p.metaUnchanged():
 			s = p // unchanged: reuse
+		case f.oneshot:
+			s, err = scanOneshot(f.dir, f.name, f.lib.ID, sfi, f.ignoreMeta, c.seriesRoot, c.chapterInfo)
 		default:
 			s, err = scanSeries(f.dir, f.name, f.lib.ID, sfi.ModTime(), f.ignoreMeta, c.seriesRoot, c.chapterInfo)
 		}
@@ -485,12 +521,9 @@ func scanSeries(dir, name, libID string, mtime time.Time, ignoreMeta bool, serie
 			log.Printf("WARN: series %q: skipping unreadable entry: %v", name, err)
 			continue
 		}
-		ext := strings.ToLower(path.Ext(fname))
-		switch {
-		case fi.IsDir():
-			s.Books = append(s.Books, &Book{Title: fname, Path: p, IsDir: true, Size: dirSize(p), Modified: fi.ModTime()})
-		case chapterExts[ext]:
-			s.Books = append(s.Books, &Book{Title: strings.TrimSuffix(fname, path.Ext(fname)), Path: p, Size: fi.Size(), Modified: fi.ModTime()})
+		switch b := newBook(p, fi); {
+		case b != nil:
+			s.Books = append(s.Books, b)
 		case s.Cover == "" && coverMediaType(p, fname) != "": // the first, in name order
 			s.Cover = p
 		case strings.EqualFold(fname, comicInfoName):
@@ -499,10 +532,57 @@ func scanSeries(dir, name, libID string, mtime time.Time, ignoreMeta bool, serie
 	}
 
 	slices.SortFunc(s.Books, func(a, b *Book) int { return naturalCompare(filepath.Base(a.Path), filepath.Base(b.Path)) })
+	s.finish(seriesRoot, chapterInfo)
+	return s, nil
+}
+
+// oneshotsFolder is the folder, directly inside a category and matched
+// ignoring case, whose chapters are each a series of their own, like
+// Komga's oneshots directory.
+const oneshotsFolder = "_oneshots"
+
+// scanOneshot makes the series for a chapter in a _oneshots folder: named
+// after the chapter, with that chapter only. Its metadata is found as for
+// any series (see loadMeta), minus a ComicInfo.xml beside it; a oneshot
+// whose metadata gives no status is reported as ended, as Komga does.
+func scanOneshot(p, name, libID string, fi os.FileInfo, ignoreMeta bool, seriesRoot string, chapterInfo func(*Book) *chapterMeta) (*Series, error) {
+	b := newBook(p, fi)
+	if b == nil { // replaced since the folder was listed
+		return nil, fmt.Errorf("not a chapter: %s", p)
+	}
+	s := &Series{
+		ID: makeID("series", name), Name: name, Dir: p, LibraryID: libID,
+		DirMtime: fi.ModTime(), Created: fi.ModTime(), Modified: fi.ModTime(),
+		IgnoreChapterMeta: ignoreMeta, Oneshot: true,
+		Books: []*Book{b},
+	}
+	s.finish(seriesRoot, chapterInfo)
+	if s.Meta.Status == "" {
+		s.Meta.Status = "ENDED"
+	}
+	return s, nil
+}
+
+// newBook returns the chapter at p if it is one: a folder, or an archive
+// with one of chapterExts. Else nil.
+func newBook(p string, fi os.FileInfo) *Book {
+	fname := filepath.Base(p)
+	switch ext := path.Ext(fname); {
+	case fi.IsDir():
+		return &Book{Title: fname, Path: p, IsDir: true, Size: dirSize(p), Modified: fi.ModTime()}
+	case chapterExts[strings.ToLower(ext)]:
+		return &Book{Title: strings.TrimSuffix(fname, ext), Path: p, Size: fi.Size(), Modified: fi.ModTime()}
+	}
+	return nil
+}
+
+// finish numbers and links the series' chapters, which are in order, takes
+// its dates from them, and loads its metadata.
+func (s *Series) finish(seriesRoot string, chapterInfo func(*Book) *chapterMeta) {
 	for i, b := range s.Books {
 		b.Number = i + 1
 		b.Series = s
-		b.ID = makeID("book", name, filepath.Base(b.Path))
+		b.ID = makeID("book", s.Name, filepath.Base(b.Path))
 		if b.Modified.After(s.Modified) {
 			s.Modified = b.Modified
 		}
@@ -511,7 +591,6 @@ func scanSeries(dir, name, libID string, mtime time.Time, ignoreMeta bool, serie
 		}
 	}
 	s.loadMeta(seriesRoot, chapterInfo)
-	return s, nil
 }
 
 // loadMeta reads series metadata, in order of preference, from:
