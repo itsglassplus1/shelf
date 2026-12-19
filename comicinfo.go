@@ -423,11 +423,11 @@ func (c *Catalog) logChapterMetaUse() {
 	if len(using) > 0 {
 		log.Printf("series: %d series take chapter titles or numbers from metadata inside the chapters; "+
 			"to use the file names instead, put an empty %s file in the series folder:\n%s",
-			len(using), ignoreChapterMetaName, limitLines(using, 20))
+			len(using), ignoreChapterMetaName, strings.Join(using, "\n"))
 	}
 	if len(leftover) > 0 {
 		log.Printf("series: %d series ignore chapter metadata but still show a ComicInfo.xml copied from a chapter; "+
-			"delete it to show none:\n%s", len(leftover), limitLines(leftover, 20))
+			"delete it to show none:\n%s", len(leftover), strings.Join(leftover, "\n"))
 	}
 }
 

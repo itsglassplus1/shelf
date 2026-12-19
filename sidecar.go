@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"os"
@@ -53,15 +52,7 @@ func (c *Catalog) logUnusedSeriesFolders() {
 		return
 	}
 	log.Printf("series: %d folder(s) in %s match no series (renamed or removed?); delete them if unneeded:\n%s",
-		len(unused), c.seriesRoot, limitLines(unused, 20))
-}
-
-// limitLines joins lines for the log, keeping the first limit.
-func limitLines(lines []string, limit int) string {
-	if len(lines) <= limit {
-		return strings.Join(lines, "\n")
-	}
-	return fmt.Sprintf("%s\n    ... and %d more", strings.Join(lines[:limit], "\n"), len(lines)-limit)
+		len(unused), c.seriesRoot, strings.Join(unused, "\n"))
 }
 
 // writeAtomic writes r to dir/name via a temp file, so readers never see a
