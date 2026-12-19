@@ -172,8 +172,9 @@ func listDirPages(dir string) ([]pageEntry, error) {
 // page (noticeable on a slow disk). Archives are closed when pushed out by
 // newer ones, when they change on disk, or after zipIdle without use.
 type zipCache struct {
-	mu sync.Mutex
-	m  map[string]*openZip // by book ID
+	mu      sync.Mutex
+	m       map[string]*openZip // by book ID
+	opening keyedMutex          // one open per chapter; mu isn't held while opening
 }
 
 const (
@@ -192,13 +193,18 @@ type openZip struct {
 
 // acquire returns b's open archive, opening it if needed. Call release when
 // done with it (and with every file opened from it).
+//
+// The archive is opened without holding mu: opening reads its table of
+// contents, which on a cold hard disk takes tens of milliseconds (seconds
+// if it has to spin up), and pages of archives already open shouldn't wait
+// for that. Requests for the same chapter wait for its one open.
 func (zc *zipCache) acquire(b *Book) (z *openZip, release func(), err error) {
 	fi, err := os.Stat(b.Path)
 	if err != nil {
 		return nil, nil, err
 	}
+	defer zc.opening.lock(b.ID)()
 	zc.mu.Lock()
-	defer zc.mu.Unlock()
 	if zc.m == nil {
 		zc.m = map[string]*openZip{}
 	}
@@ -208,13 +214,16 @@ func (zc *zipCache) acquire(b *Book) (z *openZip, release func(), err error) {
 		z = nil
 	}
 	if z == nil {
+		zc.mu.Unlock()
 		r, err := zip.OpenReader(b.Path)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", b.Path, err)
 		}
 		z = &openZip{ReadCloser: r, modTime: fi.ModTime(), size: fi.Size()}
-		zc.m[b.ID] = z
+		zc.mu.Lock()
+		zc.m[b.ID] = z // no one else adds b.ID: its opening lock is held
 	}
+	defer zc.mu.Unlock()
 	// Mark it used before making room, so it is never the one pushed out.
 	z.refs++
 	z.lastUsed = time.Now()
