@@ -160,8 +160,8 @@ func TestWarmInfosWaitsForListing(t *testing.T) {
 	}
 }
 
-// A series without metadata asks the chapter cache whether its latest chapter
-// has a ComicInfo.xml, instead of reading the archive on every start.
+// A series without metadata asks the chapter cache whether its chapters have
+// a ComicInfo.xml, instead of reading the archives on every start.
 func TestSeriesWithoutMetaUsesCache(t *testing.T) {
 	root, data := t.TempDir(), t.TempDir()
 	dir := filepath.Join(root, "c", "S")
@@ -183,7 +183,7 @@ func TestSeriesWithoutMetaUsesCache(t *testing.T) {
 	log.SetOutput(os.Stderr)
 
 	if strings.Contains(logs.String(), "WARN") {
-		t.Errorf("latest chapter was read again:\n%s", logs.String())
+		t.Errorf("a chapter was read again:\n%s", logs.String())
 	}
 	s := c.current().series[0]
 	if s.Meta.Title != "S" || s.Meta.Summary != "" {
@@ -260,5 +260,46 @@ func TestIgnoreChapterMetaCategory(t *testing.T) {
 	log.SetOutput(os.Stderr)
 	if got := buf.String(); !strings.Contains(got, "1 series take chapter titles") || !strings.Contains(got, "\n    M") {
 		t.Errorf("log:\n%s", got)
+	}
+}
+
+// walkLibrary makes series S in category c with chapters 1-3 (cbz): 1 and 2
+// carry series info, 3 (the newest) none, as when a chapter from elsewhere
+// is added to a downloaded series.
+func walkLibrary(t *testing.T) (root, data, dir string) {
+	t.Helper()
+	root, data = t.TempDir(), t.TempDir()
+	dir = filepath.Join(root, "c", "S")
+	for _, n := range []string{"1", "2"} {
+		writeZip(t, filepath.Join(dir, n+".cbz"), "p.jpg", "x",
+			"ComicInfo.xml", "<ComicInfo><Series>Real "+n+"</Series><Summary>From "+n+"</Summary></ComicInfo>")
+	}
+	writeZip(t, filepath.Join(dir, "3.cbz"), "p.jpg", "x")
+	return root, data, dir
+}
+
+// Series metadata comes from the newest chapter that has a ComicInfo.xml,
+// not only the newest chapter.
+func TestSeriesMetaWalksBackToNewestWithInfo(t *testing.T) {
+	root, data, _ := walkLibrary(t)
+	c := infoCatalog(t, root, data)
+	s := c.current().series[0]
+	if s.Meta.Title != "Real 2" || s.Meta.Summary != "From 2" {
+		t.Errorf("meta = %+v, want chapter 2's", s.Meta)
+	}
+	copied, err := os.ReadFile(filepath.Join(data, "series", "S", comicInfoName))
+	if err != nil || !strings.Contains(string(copied), "Real 2") {
+		t.Errorf("copy: %q, %v", copied, err)
+	}
+}
+
+// A ComicInfo.xml in an older chapter wins over a newer EPUB's author and
+// description, which are used only when no chapter has a ComicInfo.xml.
+func TestSeriesMetaPrefersComicInfoOverEpub(t *testing.T) {
+	root, data, dir := walkLibrary(t)
+	writeEpub(t, filepath.Join(dir, "4.epub"))
+	s := infoCatalog(t, root, data).current().series[0]
+	if s.Meta.Title != "Real 2" {
+		t.Errorf("meta = %+v, want chapter 2's ComicInfo", s.Meta)
 	}
 }

@@ -331,7 +331,7 @@ func (c *Catalog) refreshLocked() error {
 	}
 
 	if copied > 0 {
-		log.Printf("series: copied ComicInfo.xml from the latest chapter for %d series", copied)
+		log.Printf("series: copied ComicInfo.xml from a chapter for %d series", copied)
 	}
 	if len(errs) > 0 {
 		return errors.Join(errs...)
@@ -431,14 +431,19 @@ func scanSeries(dir, name, libID string, mtime time.Time, ignoreMeta bool, serie
 // loadMeta reads series metadata, in order of preference, from:
 //  1. ComicInfo.xml in the library's series folder;
 //  2. the copy in <data>/series/<name>/ComicInfo.xml;
-//  3. the latest (last in name order) chapter's ComicInfo.xml, which is
-//     then copied to (2); for an EPUB, the author and description from its
-//     package document (not copied). Skipped for a series with
-//     IgnoreChapterMeta.
+//  3. the ComicInfo.xml of the newest chapter (last in name order) that
+//     has one, which is then copied to (2); if none has one and the newest
+//     chapter is an EPUB, the author and description from its package
+//     document (not copied). Skipped for a series with IgnoreChapterMeta.
 //
-// For (3), whether the chapter has a ComicInfo.xml is asked of chapterInfo
+// Going back from the newest chapter finds the series info Mihon and Suwayomi
+// write into each chapter they download, also when newer chapters were added
+// from elsewhere. Mihon's local source also tries every chapter, in no
+// particular order, where shelf prefers the newest.
+//
+// For (3), whether a chapter has a ComicInfo.xml is asked of chapterInfo
 // (Catalog.chapterInfo, which keeps the answer in chapters.json), so a series
-// without metadata doesn't read its latest chapter again on every start.
+// without metadata doesn't read its chapters again on every start.
 //
 // Unreadable files are logged and ignored.
 func (s *Series) loadMeta(seriesRoot string, chapterInfo func(*Book) *comicInfo) {
@@ -458,32 +463,37 @@ func (s *Series) loadMeta(seriesRoot string, chapterInfo func(*Book) *comicInfo)
 		raw, err = readSmallFile(copyPath)
 	case s.IgnoreChapterMeta:
 		s.MetaSrc = copyPath // watch for a copy being placed by hand
-	case len(s.Books) > 0 && isEpub(s.Books[len(s.Books)-1]): // (3), an EPUB: author and description only
-		s.MetaSrc = copyPath // watch for a copy being placed by hand
-		latest := s.Books[len(s.Books)-1]
-		if e, eerr := readEpubInfo(latest.Path); eerr != nil {
-			log.Printf("WARN: series %q: ignoring unreadable EPUB metadata in %s: %v", s.Name, latest.Path, eerr)
-		} else {
-			parsed = &comicInfo{Summary: e.Summary, Authors: e.Authors, Genres: []string{}, Tags: []string{}}
-		}
 	case len(s.Books) > 0: // (3)
-		latest := s.Books[len(s.Books)-1]
-		if copyPath == "" { // copies disabled: watch the chapter
-			s.MetaSrc, parsed = comicInfoSource(latest), chapterInfo(latest)
+		newest := s.Books[len(s.Books)-1]
+		src := s.newestWithComicInfo(chapterInfo)
+		if src == nil && isEpub(newest) { // an EPUB: author and description only
+			s.MetaSrc = copyPath // watch for a copy being placed by hand
+			if e, eerr := readEpubInfo(newest.Path); eerr != nil {
+				log.Printf("WARN: series %q: ignoring unreadable EPUB metadata in %s: %v", s.Name, newest.Path, eerr)
+			} else {
+				parsed = &comicInfo{Summary: e.Summary, Authors: e.Authors, Genres: []string{}, Tags: []string{}}
+			}
 			break
 		}
-		if chapterInfo(latest) == nil { // none, or unreadable (logged there)
+		if copyPath == "" { // copies disabled: watch the chapter
+			if src == nil {
+				src = newest
+			}
+			s.MetaSrc, parsed = comicInfoSource(src), chapterInfo(src)
+			break
+		}
+		if src == nil { // none, or unreadable (logged there)
 			s.MetaSrc = copyPath // watch for a copy being placed by hand
 			break
 		}
-		raw, err = readBookComicInfoRaw(latest) // the file itself, to copy
+		raw, err = readBookComicInfoRaw(src) // the file itself, to copy
 		switch {
 		case err != nil || raw == nil:
 			s.MetaSrc = copyPath
 		default:
 			if werr := writeAtomic(filepath.Dir(copyPath), comicInfoName, bytes.NewReader(raw)); werr != nil {
 				log.Printf("WARN: series %q: could not save ComicInfo.xml copy: %v", s.Name, werr)
-				s.MetaSrc = comicInfoSource(latest)
+				s.MetaSrc = comicInfoSource(src)
 			} else {
 				s.MetaSrc, s.metaCopied = copyPath, true
 			}
@@ -521,6 +531,17 @@ func (s *Series) loadMeta(seriesRoot string, chapterInfo func(*Book) *comicInfo)
 	if info.Authors != nil {
 		s.Meta.Authors = info.Authors
 	}
+}
+
+// newestWithComicInfo returns the newest chapter that has a ComicInfo.xml,
+// or nil. EPUBs are skipped: their metadata comes from the package document.
+func (s *Series) newestWithComicInfo(chapterInfo func(*Book) *comicInfo) *Book {
+	for i := len(s.Books) - 1; i >= 0; i-- {
+		if b := s.Books[i]; !isEpub(b) && chapterInfo(b) != nil {
+			return b
+		}
+	}
+	return nil
 }
 
 func fileExists(p string) bool {

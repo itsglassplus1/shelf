@@ -173,6 +173,10 @@ func main() {
 	if err := cat.refresh(); err != nil {
 		log.Fatalf("ERROR: initial scan failed, not starting:\n%v", err)
 	}
+	// Saved now: the first scan of a new library can read many chapters
+	// (see Series.loadMeta), which a restart before warmInfos is done
+	// shouldn't lose.
+	cat.infos.save()
 	idx := cat.current()
 	books := 0
 	for _, s := range idx.series {

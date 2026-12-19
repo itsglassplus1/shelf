@@ -140,7 +140,11 @@ Inside a series:
 ## Metadata and covers
 
 - **Series**: from `ComicInfo.xml` in the series folder, else from the newest
-  chapter's, copied to `series/<series>/` in the data folder.
+  chapter that has one, copied to `series/<series>/` in the data folder. If
+  none has one and the newest chapter is an EPUB, its author and description.
+  Series without any are read in full on the first start, before shelf
+  answers: for a large collection without metadata, list its category in
+  `SHELF_IGNORE_CHAPTER_METADATA` first (see below).
 - **Chapters**: from each chapter's `ComicInfo.xml` (EPUB: its own metadata),
   else the file or folder name. New and changed chapters are read in the
   background after a start, and the result is saved in `chapters.json` in the

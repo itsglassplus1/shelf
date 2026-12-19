@@ -24,9 +24,10 @@ import (
 // ComicInfo.xml support.
 //
 // Series metadata comes from <series>/ComicInfo.xml in the library, else from
-// the copy in the data dir's series folder, else from the latest chapter's
-// ComicInfo.xml, which is then copied there (Mihon and Suwayomi write the
-// series info into every chapter they download). Chapter metadata (title,
+// the copy in the data dir's series folder, else from the ComicInfo.xml of
+// the newest chapter that has one, which is then copied there (Mihon and
+// Suwayomi write the series info into every chapter they download; see
+// Series.loadMeta). Chapter metadata (title,
 // number, translator, date) comes from each chapter's own ComicInfo.xml, read
 // in the background after startup or when a series' chapter list is
 // requested, and kept until the chapter changes (see infocache.go).

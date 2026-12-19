@@ -192,6 +192,7 @@ func (c *Catalog) warmInfos() {
 		}
 	}
 	if len(missing) == 0 {
+		c.infos.save() // what the scan read, e.g. a new series' chapters
 		return
 	}
 	log.Printf("metadata: reading %d new or changed chapters in the background", len(missing))

@@ -13,7 +13,7 @@ import (
 // files kept outside the read-only library:
 //
 //	cover.<ext>    first page of the first chapter, made on first request
-//	ComicInfo.xml  copy of the latest chapter's ComicInfo.xml, made on scan
+//	ComicInfo.xml  copy of the newest ComicInfo.xml in a chapter, made on scan
 //
 // Copies are made once and then used as they are, like Suwayomi does: delete
 // one to have it made again. Files placed there by hand are used the same way
