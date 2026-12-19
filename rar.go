@@ -389,15 +389,26 @@ func readComicInfoRar(archive string) ([]byte, error) {
 	return readRarFile(archive, found, 1<<20)
 }
 
-// firstPage opens page 1 of a chapter, for covers and thumbnails. A RAR
-// chapter that isn't already unpacked is read with rarFirstPage instead of
-// being unpacked whole.
+// coverReads limits reading first pages (covers and thumbnails) to 1 at a
+// time. A grid of series without a cover copy asks for all of their covers
+// at once, and reading them together makes a hard disk seek back and forth
+// between the archives. On a USB hard disk, 16 covers (mostly RARs) took
+// 13 s all at once, 11 s two at a time and 6 s one at a time; half of them
+// appeared after 11, 8 and 4 s.
+var coverReads = make(chan struct{}, 1)
+
+// firstPage returns page 1 of a chapter, for covers and thumbnails, read
+// into memory, so the read slot (see coverReads) is free again before the
+// page is sent. A RAR chapter that isn't already unpacked is read with
+// rarFirstPage instead of being unpacked whole.
 func (c *Catalog) firstPage(b *Book) (*openedPage, error) {
+	coverReads <- struct{}{}
+	defer func() { <-coverReads }()
 	if b.IsDir || c.hasPageList(b) {
-		return c.openPage(b, 1)
+		return readWhole(c.openPage(b, 1))
 	}
 	if format, err := archiveFormat(b.Path); err != nil || format != "rar" {
-		return c.openPage(b, 1) // zip or tar (or an error openPage will report)
+		return readWhole(c.openPage(b, 1)) // zip or tar (or an error openPage will report)
 	}
 	fi, err := os.Stat(b.Path)
 	if err != nil {
@@ -411,6 +422,27 @@ func (c *Catalog) firstPage(b *Book) (*openedPage, error) {
 	return &openedPage{
 		ReadCloser: io.NopCloser(r), seeker: r, size: int64(len(data)),
 		mediaType: mt, modTime: fi.ModTime(), name: path.Base(name),
+	}, nil
+}
+
+// readWhole reads an opened page into memory (at most maxCoverBytes) and
+// closes it.
+func readWhole(p *openedPage, err error) (*openedPage, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer p.Close()
+	data, err := io.ReadAll(io.LimitReader(p, maxCoverBytes+1))
+	if err == nil && len(data) > maxCoverBytes {
+		err = fmt.Errorf("%w: larger than %d MB", errTooLarge, maxCoverBytes>>20)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", p.name, err)
+	}
+	r := bytes.NewReader(data)
+	return &openedPage{
+		ReadCloser: io.NopCloser(r), seeker: r, size: int64(len(data)),
+		mediaType: p.mediaType, modTime: p.modTime, name: p.name,
 	}, nil
 }
 
