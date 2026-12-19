@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwaples/rardecode/v2"
 )
 
 // imageTypes are the image types served as pages and covers, by extension
@@ -27,13 +29,15 @@ var imageTypes = map[string]string{
 	".heic": "image/heif", ".heif": "image/heif",
 }
 
-// A page is a plain file on disk (image folder or unpacked RAR: path is
-// set), a file inside a tar archive (inTar: its data is at tarOffset), or an
-// entry inside a zip archive (otherwise: zipIndex is used).
+// A page is a plain file on disk (image folder or unpacked solid RAR: path
+// is set), a file in a normal RAR archive (rarFile is set), a file inside a
+// tar archive (inTar: its data is at tarOffset), or an entry inside a zip
+// archive (otherwise: zipIndex is used).
 type pageEntry struct {
 	name      string // file name in the folder, or entry path in the archive
 	mediaType string
 	path      string
+	rarFile   *rardecode.File
 	zipIndex  int
 	inTar     bool
 	tarOffset int64
@@ -66,7 +70,7 @@ const pageCacheMax = 256
 var errNoPage = errors.New("page not found")
 
 // pagesFor returns b's pages in reading order, listing them again only when
-// the file or folder changed. A RAR chapter is unpacked on first use.
+// the file or folder changed. A solid RAR chapter is unpacked on first use.
 func (c *Catalog) pagesFor(b *Book) ([]pageEntry, error) {
 	fi, err := os.Stat(b.Path)
 	if err != nil {
@@ -95,7 +99,7 @@ func (c *Catalog) pagesFor(b *Book) ([]pageEntry, error) {
 			case "tar":
 				pages, err = listTarPages(b.Path)
 			default:
-				pages, err = c.rar.pages(b, fi)
+				pages, err = c.listRarPages(b, fi)
 			}
 		}
 	}
@@ -119,8 +123,8 @@ func (c *Catalog) pagesFor(b *Book) ([]pageEntry, error) {
 	return pages, nil
 }
 
-// hasPageList reports whether b's page list is cached (for a RAR chapter:
-// it is unpacked, or was recently), so opening a page is cheap.
+// hasPageList reports whether b's page list is cached (for a solid RAR
+// chapter: it is unpacked, or was recently), so opening page 1 is cheap.
 func (c *Catalog) hasPageList(b *Book) bool {
 	c.pages.mu.Lock()
 	defer c.pages.mu.Unlock()
@@ -314,7 +318,7 @@ func zipHead(f *zip.File) []byte {
 type openedPage struct {
 	io.ReadCloser
 	seeker    io.ReadSeeker
-	size      int64
+	size      int64 // -1: unknown
 	mediaType string
 	modTime   time.Time
 	name      string
@@ -386,6 +390,21 @@ func (c *Catalog) openPage(b *Book, n int) (*openedPage, error) {
 			return &openedPage{
 				ReadCloser: multiCloser{Reader: sr, closers: []io.Closer{f}}, seeker: sr,
 				size: p.tarSize, mediaType: p.mediaType, modTime: fi.ModTime(), name: path.Base(p.name),
+			}, nil
+		}
+
+		if p.rarFile != nil {
+			rc, err := p.rarFile.Open()
+			if err != nil {
+				return nil, fmt.Errorf("%s: %s: %w", b.Path, p.name, err)
+			}
+			size := p.rarFile.UnPackedSize
+			if p.rarFile.UnKnownSize {
+				size = -1
+			}
+			return &openedPage{
+				ReadCloser: rc, size: size, mediaType: p.mediaType,
+				modTime: p.rarFile.ModificationTime, name: path.Base(p.name),
 			}, nil
 		}
 

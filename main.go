@@ -19,7 +19,7 @@
 // writable folder at /data, which holds:
 //
 //	credentials             login (see auth.go)
-//	cache/                  RAR chapters unpacked on first read
+//	cache/                  solid RAR chapters unpacked on first read
 //	chapters.json           chapter metadata already read (see infocache.go)
 //	series/<series name>/   cover and ComicInfo.xml copies
 //
@@ -231,7 +231,7 @@ func shutdown(srv *http.Server, cat *Catalog) {
 
 // checkDataDir logs how to fix a data folder shelf can't write to, e.g. a
 // bind-mounted folder owned by another user than the one shelf runs as
-// (uid 1000 in the container image). What then fails (the login, RAR
+// (uid 1000 in the container image). What then fails (the login, solid RAR
 // chapters, covers) is reported where it fails.
 func checkDataDir(dir string) {
 	err := os.MkdirAll(dir, 0o755)

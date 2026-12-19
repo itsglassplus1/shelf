@@ -23,9 +23,9 @@ It also costs little to run:
 - The image holds one static binary and nothing else. There's no database:
   the library index is built from the folders and kept in memory. Chapter
   metadata is also saved in one file, so a restart doesn't read it again.
-- Pages are sent as stored, without resizing or converting. ZIP, tar and EPUB
-  chapters are read in place; only RAR chapters are unpacked, into a cache
-  with a size cap.
+- Pages are sent as stored, without resizing or converting. ZIP, tar, EPUB
+  and RAR chapters are read in place; only solid RAR chapters are unpacked,
+  into a cache with a size cap.
 - After 10 minutes without requests, shelf stops checking for changes, so
   disks can spin down.
 
@@ -52,7 +52,7 @@ changes before a release.
 | Variable | Default | |
 |---|---|---|
 | `SHELF_CATEGORIES` | (required) | Category folders in the library, separated by `:`, e.g. `comics/marvel:manga`. Each is a library in the extension. |
-| `SHELF_CACHE_MAX_MB` | `2048` | Size cap for unpacked RAR chapters. A RAR chapter larger than this can't be read. |
+| `SHELF_CACHE_MAX_MB` | `2048` | Size cap for unpacked solid RAR chapters. A solid RAR chapter larger than this can't be read. |
 | `SHELF_LISTEN` | `:25600` | Listen address. |
 | `SHELF_AUTH` | `on` | `off` serves without a login. Only switch when nothing else can reach shelf. |
 | `SHELF_IGNORE_CHAPTER_METADATA` | (none) | Categories whose chapters' own metadata is ignored, separated by `:`. A folder holding categories covers all of them: `comics` covers `comics/marvel` and `comics/dc`. See [Metadata and covers](#metadata-and-covers). |

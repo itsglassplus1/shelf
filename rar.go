@@ -18,19 +18,30 @@ import (
 	"github.com/nwaples/rardecode/v2"
 )
 
-// RAR archives can't jump to a page: reaching page N means decoding
-// everything before it. So the first time a RAR chapter is opened, its images
-// are unpacked into a disk cache and served from there as plain files.
-// The cache is capped in size; the least recently read chapters are evicted.
+// A RAR chapter is read in place, like a zip, unless it is solid. RAR keeps
+// no index of its files, so listing one means reading every entry's header
+// (see rarLists); after that, each file of a normal archive can be opened
+// and decoded on its own. Most CBRs are normal archives.
 //
-// Covers are the exception: rarFirstPage reads just the first page, so
-// browsing a grid of RAR series doesn't unpack a chapter per series.
+// A solid archive compresses its files as one stream: reaching page N means
+// decoding everything before it. So the first time a solid chapter is
+// opened, its images are unpacked into a disk cache and served from there
+// as plain files. The cache is capped in size; the least recently read
+// chapters are evicted.
+//
+// Reading in place gets page 1 of a chapter on a USB hard disk in about
+// 0.3 s, where unpacking took 1.2 s (up to 4 s for a 150 MB chapter), and
+// writes nothing to the data folder.
+//
+// Covers read just the first page (rarFirstPage), solid or not, so browsing
+// a grid of RAR series doesn't unpack a chapter per series.
 
 // rarCacheVersion is part of every unpacked chapter's folder name. Raise it
 // when unpacking changes (which entries are pages, their order, the
-// manifest), so chapters unpacked by an older shelf are unpacked again; the
-// old folders are removed as they are replaced, or evicted.
-const rarCacheVersion = 1
+// manifest, which archives are unpacked), so chapters unpacked by an older
+// shelf are unpacked again; folders of other versions are removed at start.
+// 2: only solid archives are unpacked.
+const rarCacheVersion = 2
 
 const (
 	manifestName  = "manifest.json"
@@ -49,13 +60,13 @@ func decodeSlot() (release func()) {
 	return func() { <-rarDecodes }
 }
 
-// rarInfoReads limits reading a RAR chapter's ComicInfo to 1 at a time.
-// RAR keeps no index of its files: each has its header just before its data,
-// so listing an archive means a seek per entry, across the whole file. On a
-// hard disk that is about 10 ms an entry, and several archives listed at once
-// make the disk seek back and forth between them: in one series, 8 at once
-// took twice as long as 1 at a time.
-var rarInfoReads = make(chan struct{}, 1)
+// rarLists limits listing RAR archives (to read a chapter's ComicInfo, or
+// its pages) to 1 at a time. RAR keeps no index of its files: each has its
+// header just before its data, so listing an archive means a seek per entry,
+// across the whole file. On a hard disk that is about 10 ms an entry, and
+// several archives listed at once make the disk seek back and forth between
+// them: in one series, 8 at once took twice as long as 1 at a time.
+var rarLists = make(chan struct{}, 1)
 
 type rarCache struct {
 	dir     string
@@ -70,17 +81,20 @@ type manifestEntry struct {
 	File      string `json:"file"` // file name in the cache folder
 }
 
-// newRarCache prepares the cache folder. If it can't be used, RAR chapters
-// fail with an error but everything else keeps working.
+// newRarCache prepares the cache folder. If it can't be used, solid RAR
+// chapters fail with an error but everything else keeps working.
 func newRarCache(dir string, max int64) *rarCache {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		log.Printf("WARN: cache dir %s unusable, RAR chapters disabled: %v", dir, err)
+		log.Printf("WARN: cache dir %s unusable, solid RAR chapters can't be read: %v", dir, err)
 		return nil
 	}
-	// Remove half-finished extractions left by a crash.
+	// Remove half-finished extractions left by a crash, and chapters
+	// unpacked by a shelf that unpacked differently (see rarCacheVersion):
+	// they would never be read, nor evicted until something is unpacked.
+	version := fmt.Sprintf("-v%d-", rarCacheVersion)
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".tmp-") {
+		if strings.HasPrefix(e.Name(), ".tmp-") || !strings.Contains(e.Name(), version) {
 			os.RemoveAll(filepath.Join(dir, e.Name()))
 		}
 	}
@@ -163,10 +177,11 @@ func rarCandidate(h *rardecode.FileHeader) (name string, ok bool) {
 	return name, true
 }
 
-// pages returns the page list of a RAR chapter, unpacking it on first use.
+// pages returns the page list of a solid RAR chapter, unpacking it on
+// first use.
 func (rc *rarCache) pages(b *Book, fi os.FileInfo) ([]pageEntry, error) {
 	if rc == nil {
-		return nil, errors.New("RAR chapters need a writable cache dir (cache/ inside /data)")
+		return nil, errors.New("solid RAR chapters need a writable cache dir (cache/ inside /data)")
 	}
 	// The key includes mtime and size, so a changed archive is unpacked
 	// afresh, and the cache version, so a shelf that unpacks differently does too.
@@ -276,6 +291,45 @@ func (rc *rarCache) extract(archive, dest string) (err error) {
 	return os.Rename(tmp, dest) // appears complete or not at all
 }
 
+// listRarPages returns the pages of a RAR chapter in natural order: read in
+// place from a normal archive, unpacked (see rarCache.pages) from a solid
+// one.
+func (c *Catalog) listRarPages(b *Book, fi os.FileInfo) ([]pageEntry, error) {
+	rarLists <- struct{}{}
+	files, err := rardecode.List(b.Path, rardecode.MaxDictionarySize(rarMaxDictMem))
+	<-rarLists
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", b.Path, err)
+	}
+	if slices.ContainsFunc(files, func(f *rardecode.File) bool { return f.Solid }) {
+		return c.rar.pages(b, fi)
+	}
+	var pages []pageEntry
+	for _, f := range files {
+		name, ok := rarCandidate(&f.FileHeader)
+		if !ok {
+			continue
+		}
+		if mt := imageMediaType(name, func() []byte { return rarHead(f) }); mt != "" {
+			pages = append(pages, pageEntry{name: name, mediaType: mt, rarFile: f})
+		}
+	}
+	// Stable, as in rarFirstPage, so both agree on which entry is page 1.
+	slices.SortStableFunc(pages, func(a, b pageEntry) int { return naturalCompare(a.name, b.name) })
+	return pages, nil
+}
+
+// rarHead returns the first sniffLen bytes of a file in a normal RAR
+// archive, nil if unreadable.
+func rarHead(f *rardecode.File) []byte {
+	rc, err := f.Open()
+	if err != nil {
+		return nil
+	}
+	defer rc.Close()
+	return readHead(rc)
+}
+
 // rarFirstPage reads page 1 of a RAR chapter (first image in natural order)
 // without unpacking the rest. Listing the headers is cheap; in a normal
 // archive the entry is then opened directly. In a solid archive entries can
@@ -368,8 +422,8 @@ func readRarFile(archive string, f *rardecode.File, limit int64) ([]byte, error)
 // readComicInfoRar returns the raw ComicInfo.xml of a RAR chapter, preferring
 // one at the root, like readComicInfoZip. Returns nil, nil if it has none.
 func readComicInfoRar(archive string) ([]byte, error) {
-	rarInfoReads <- struct{}{}
-	defer func() { <-rarInfoReads }()
+	rarLists <- struct{}{}
+	defer func() { <-rarLists }()
 	files, err := rardecode.List(archive, rardecode.MaxDictionarySize(rarMaxDictMem))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", archive, err)

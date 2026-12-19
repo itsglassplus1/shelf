@@ -377,3 +377,62 @@ func TestPageCacheDropsLeastRecentlyUsed(t *testing.T) {
 			c.hasPageList(book(0)), c.hasPageList(book(1)), c.hasPageList(book(pageCacheMax)))
 	}
 }
+
+// A normal RAR chapter is read in place, also without a cache dir; a solid
+// one is unpacked into the cache.
+func TestRarPagesInPlace(t *testing.T) {
+	for kind, b64 := range rarFixtures {
+		t.Run(kind, func(t *testing.T) {
+			lib, cache := t.TempDir(), filepath.Join(t.TempDir(), "cache")
+			p := writeRar(t, lib, "ch.cbr", b64)
+			c := &Catalog{pages: pageCache{m: map[string]*bookPages{}}, rar: newRarCache(cache, 1<<20)}
+			b := &Book{ID: "BOOK", Path: p}
+			for i, want := range []string{"PAGE-ONE", "PAGE-TWO"} {
+				pg, err := c.openPage(b, i+1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := io.ReadAll(pg)
+				pg.Close()
+				if err != nil || string(got) != want || pg.size != int64(len(want)) || pg.mediaType != "image/png" {
+					t.Errorf("page %d: %q (size %d, %s), %v; want %q", i+1, got, pg.size, pg.mediaType, err, want)
+				}
+			}
+			entries, _ := os.ReadDir(cache)
+			if unpacked := len(entries) > 0; unpacked != (kind == "solid") {
+				t.Errorf("unpacked into the cache: %v", unpacked)
+			}
+		})
+	}
+	p := writeRar(t, t.TempDir(), "ch.cbr", rarNormal)
+	c := &Catalog{pages: pageCache{m: map[string]*bookPages{}}} // no usable cache dir
+	if err := drainPage(c.openPage(&Book{ID: "BOOK", Path: p}, 1)); err != nil {
+		t.Errorf("normal RAR without a cache dir: %v", err)
+	}
+}
+
+func drainPage(p *openedPage, err error) error {
+	if err != nil {
+		return err
+	}
+	defer p.Close()
+	_, err = io.Copy(io.Discard, p)
+	return err
+}
+
+// At start, the cache drops chapters unpacked by another cache version and
+// keeps its own.
+func TestRarCacheDropsOtherVersions(t *testing.T) {
+	cache := t.TempDir()
+	keep := fmt.Sprintf("BOOK-v%d-1-2", rarCacheVersion)
+	for _, d := range []string{keep, fmt.Sprintf("OTHER-v%d-1-2", rarCacheVersion-1), "OLDEST-1-2", ".tmp-123"} {
+		if err := os.MkdirAll(filepath.Join(cache, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newRarCache(cache, 1<<20)
+	entries, _ := os.ReadDir(cache)
+	if len(entries) != 1 || entries[0].Name() != keep {
+		t.Errorf("cache holds %v, want only %s", entries, keep)
+	}
+}

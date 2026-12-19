@@ -298,7 +298,7 @@ func (c *Catalog) chapters(s *Series) []chapter {
 	defer c.listing.Add(-1)
 	out := make([]chapter, len(s.Books))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8) // read up to 8 archives at once (RARs: 1, see rarInfoReads)
+	sem := make(chan struct{}, 8) // read up to 8 archives at once (RARs: 1, see rarLists)
 	for i, b := range s.Books {
 		wg.Add(1)
 		sem <- struct{}{}

@@ -758,7 +758,9 @@ func (s *server) serveOpened(w http.ResponseWriter, r *http.Request, b *Book, n 
 		http.ServeContent(w, r, p.name, p.modTime, p.seeker)
 		return
 	}
-	w.Header().Set("Content-Length", strconv.FormatInt(p.size, 10))
+	if p.size >= 0 { // else unknown (a RAR entry can leave it out)
+		w.Header().Set("Content-Length", strconv.FormatInt(p.size, 10))
+	}
 	if !p.modTime.IsZero() {
 		w.Header().Set("Last-Modified", p.modTime.UTC().Format(http.TimeFormat))
 	}
