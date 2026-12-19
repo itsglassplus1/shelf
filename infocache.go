@@ -182,6 +182,9 @@ func (c *Catalog) pruneInfos(books map[string]*Book) {
 func (c *Catalog) warmInfos() {
 	var missing []*Book
 	for _, s := range c.current().series {
+		if s.IgnoreChapterMeta {
+			continue // read when the marker is removed
+		}
 		for _, b := range s.Books {
 			if mod, size := infoStamp(b); c.infos.get(b, mod, size) == nil {
 				missing = append(missing, b)

@@ -192,3 +192,102 @@ func TestSeriesWithoutMetaUsesCache(t *testing.T) {
 		t.Errorf("ComicInfo.xml copy made: %v", err)
 	}
 }
+
+func chapterTitles(c *Catalog) string {
+	var titles []string
+	for _, ch := range c.chapters(c.current().series[0]) {
+		titles = append(titles, ch.title)
+	}
+	return strings.Join(titles, ",")
+}
+
+// An ignore-chapter-metadata file, in the data folder or the library, makes
+// a series use file names and no series metadata from its chapters. Adding or
+// removing it is noticed while running, like any other change.
+func TestIgnoreChapterMetaMarker(t *testing.T) {
+	root, data, dir := infoLibrary(t)
+	c := infoCatalog(t, root, data)
+	if got := chapterTitles(c); got != "Title 1,Title 2" {
+		t.Fatalf("titles = %q before marker", got)
+	}
+	touch := func(p string) {
+		t.Helper()
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copyDir := filepath.Join(data, "series", "S")
+	copyPath := filepath.Join(copyDir, comicInfoName)
+
+	// In the data folder: nothing else changes, so only the marker can
+	// cause the rescan. The copy made before stays in use (documented).
+	dataMarker := filepath.Join(copyDir, ignoreChapterMetaName)
+	touch(dataMarker)
+	c.checkForChanges()
+	if got := chapterTitles(c); got != "1,2" {
+		t.Errorf("data folder marker: titles = %q, want file names", got)
+	}
+	os.Remove(dataMarker)
+	c.checkForChanges()
+	if got := chapterTitles(c); got != "Title 1,Title 2" {
+		t.Errorf("data folder marker removed: titles = %q", got)
+	}
+
+	// In the library, without a copy: no series metadata from the chapters.
+	os.Remove(copyPath)
+	libMarker := filepath.Join(dir, ignoreChapterMetaName)
+	touch(libMarker)
+	c.checkForChanges()
+	s := c.current().series[0]
+	if got := chapterTitles(c); got != "1,2" {
+		t.Errorf("library marker: titles = %q, want file names", got)
+	}
+	if len(s.Meta.Authors) != 0 || fileExists(copyPath) {
+		t.Errorf("library marker: series metadata taken from a chapter (authors %v, copy made: %v)",
+			s.Meta.Authors, fileExists(copyPath))
+	}
+	os.Remove(libMarker)
+	c.checkForChanges()
+	if got := chapterTitles(c); got != "Title 1,Title 2" {
+		t.Errorf("library marker removed: titles = %q", got)
+	}
+}
+
+func TestLogChapterMetaUse(t *testing.T) {
+	root, data, _ := infoLibrary(t)
+	c := infoCatalog(t, root, data)
+	c.warmInfos()
+	logged := func() string {
+		t.Helper()
+		if err := c.refresh(); err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		log.SetOutput(&buf)
+		defer log.SetOutput(os.Stderr)
+		c.logChapterMetaUse()
+		return buf.String()
+	}
+
+	if got := logged(); !strings.Contains(got, "1 series take chapter titles") || !strings.Contains(got, "\n    S") {
+		t.Errorf("unmarked series not listed:\n%s", got)
+	}
+
+	// Marked, but the copy made before the marker is still there.
+	copyDir := filepath.Join(data, "series", "S")
+	if err := os.WriteFile(filepath.Join(copyDir, ignoreChapterMetaName), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := logged()
+	if strings.Contains(got, "take chapter titles") || !strings.Contains(got, "copied from a chapter") {
+		t.Errorf("marked series with a copy:\n%s", got)
+	}
+
+	// A ComicInfo.xml placed by hand is no reason to log.
+	if err := os.WriteFile(filepath.Join(copyDir, comicInfoName), []byte("<ComicInfo><Series>Mine</Series></ComicInfo>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := logged(); got != "" {
+		t.Errorf("logged for a hand-placed ComicInfo.xml:\n%s", got)
+	}
+}

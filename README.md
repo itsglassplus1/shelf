@@ -117,10 +117,11 @@ Inside a series:
 
 ```
 <series>/
-    cover.jpg           optional
-    ComicInfo.xml       optional
-    Chapter 01.cbz      a chapter per archive...
-    Chapter 02/         ...or per folder of images
+    cover.jpg                 optional
+    ComicInfo.xml             optional
+    ignore-chapter-metadata   optional, see "Metadata and covers"
+    Chapter 01.cbz            a chapter per archive...
+    Chapter 02/               ...or per folder of images
 ```
 
 - Every archive and every sub-folder is a chapter.
@@ -154,6 +155,18 @@ Inside a series:
 Copies are made once. To change one, edit or replace it, or delete it to have
 it made again. To show no series metadata (only the folder name), even if the
 chapters have some, put an empty `<ComicInfo/>` in either place.
+
+If a series' file names are right but the metadata inside its chapters isn't,
+put an empty file named `ignore-chapter-metadata` in the series folder or in
+`series/<series>/` in the data folder. shelf then ignores the `ComicInfo.xml`
+(or EPUB metadata) inside every chapter of that series: chapter titles and
+numbers come from the file names, chapters have no scanlator or date, and the
+series takes no metadata from its chapters. A series `ComicInfo.xml` in the
+series folder or the data folder is still used: if one was copied from a
+chapter before you added the file, delete it (the log points these out).
+
+After each start, once chapter metadata has been read, the log lists the
+series whose chapter titles or numbers come from metadata inside the chapters.
 
 ## Not supported
 

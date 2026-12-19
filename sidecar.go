@@ -52,14 +52,16 @@ func (c *Catalog) logUnusedSeriesFolders() {
 	if len(unused) == 0 {
 		return
 	}
-	const limit = 20
-	count, more := len(unused), ""
-	if count > limit {
-		more = fmt.Sprintf("\n    ... and %d more", count-limit)
-		unused = unused[:limit]
+	log.Printf("series: %d folder(s) in %s match no series (renamed or removed?); delete them if unneeded:\n%s",
+		len(unused), c.seriesRoot, limitLines(unused, 20))
+}
+
+// limitLines joins lines for the log, keeping the first limit.
+func limitLines(lines []string, limit int) string {
+	if len(lines) <= limit {
+		return strings.Join(lines, "\n")
 	}
-	log.Printf("series: %d folder(s) in %s match no series (renamed or removed?); delete them if unneeded:\n%s%s",
-		count, c.seriesRoot, strings.Join(unused, "\n"), more)
+	return fmt.Sprintf("%s\n    ... and %d more", strings.Join(lines[:limit], "\n"), len(lines)-limit)
 }
 
 // writeAtomic writes r to dir/name via a temp file, so readers never see a

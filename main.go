@@ -146,7 +146,10 @@ func main() {
 		log.Printf("WARN: shelf: SHELF_AUTH=off: anyone who can reach %s can read the library", cfg.listen)
 	}
 	cat.logUnusedSeriesFolders()
-	go cat.warmInfos()
+	go func() {
+		cat.warmInfos()
+		cat.logChapterMetaUse()
+	}()
 
 	srv := &http.Server{
 		Addr:              cfg.listen,
