@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // While shelf is in use, a background loop checks every recheckInterval for
@@ -566,22 +568,22 @@ func dirSize(dir string) int64 {
 }
 
 // naturalCompare orders strings case-insensitively, comparing digit runs by
-// numeric value, so "Chapter 2" < "Chapter 10".
+// numeric value, so "Chapter 2" < "Chapter 10". Letters are lowercased one
+// at a time, like strings.ToLower would, without allocating: sorting calls
+// this often.
 func naturalCompare(a, b string) int {
-	la, lb := strings.ToLower(a), strings.ToLower(b)
 	i, j := 0, 0
-	for i < len(la) && j < len(lb) {
-		ca, cb := la[i], lb[j]
-		if isDigit(ca) && isDigit(cb) {
+	for i < len(a) && j < len(b) {
+		if isDigit(a[i]) && isDigit(b[j]) {
 			si, sj := i, j
-			for i < len(la) && isDigit(la[i]) {
+			for i < len(a) && isDigit(a[i]) {
 				i++
 			}
-			for j < len(lb) && isDigit(lb[j]) {
+			for j < len(b) && isDigit(b[j]) {
 				j++
 			}
-			na := strings.TrimLeft(la[si:i], "0")
-			nb := strings.TrimLeft(lb[sj:j], "0")
+			na := strings.TrimLeft(a[si:i], "0")
+			nb := strings.TrimLeft(b[sj:j], "0")
 			if len(na) != len(nb) {
 				return len(na) - len(nb)
 			}
@@ -590,14 +592,20 @@ func naturalCompare(a, b string) int {
 			}
 			continue
 		}
-		if ca != cb {
-			return int(ca) - int(cb)
+		ra, wa := utf8.DecodeRuneInString(a[i:])
+		rb, wb := utf8.DecodeRuneInString(b[j:])
+		// Invalid UTF-8 decodes as utf8.RuneError, as strings.ToLower makes it.
+		if ra, rb = unicode.ToLower(ra), unicode.ToLower(rb); ra != rb {
+			return int(ra) - int(rb)
 		}
-		i++
-		j++
+		i += wa
+		j += wb
 	}
-	if c := (len(la) - i) - (len(lb) - j); c != 0 {
-		return c
+	switch {
+	case i < len(a):
+		return 1
+	case j < len(b):
+		return -1
 	}
 	return strings.Compare(a, b) // deterministic tie-break
 }
