@@ -55,6 +55,7 @@ changes before a release.
 | `SHELF_CACHE_MAX_MB` | `2048` | Size cap for unpacked RAR chapters. A RAR chapter larger than this can't be read. |
 | `SHELF_LISTEN` | `:25600` | Listen address. |
 | `SHELF_AUTH` | `on` | `off` serves without a login. Only switch when nothing else can reach shelf. |
+| `SHELF_IGNORE_CHAPTER_METADATA` | (none) | Categories whose chapters' own metadata is ignored, separated by `:`. A folder holding categories covers all of them: `comics` covers `comics/marvel` and `comics/dc`. See [Metadata and covers](#metadata-and-covers). |
 
 ## Login
 
@@ -117,11 +118,10 @@ Inside a series:
 
 ```
 <series>/
-    cover.jpg                 optional
-    ComicInfo.xml             optional
-    ignore-chapter-metadata   optional, see "Metadata and covers"
-    Chapter 01.cbz            a chapter per archive...
-    Chapter 02/               ...or per folder of images
+    cover.jpg           optional
+    ComicInfo.xml       optional
+    Chapter 01.cbz      a chapter per archive...
+    Chapter 02/         ...or per folder of images
 ```
 
 - Every archive and every sub-folder is a chapter.
@@ -156,14 +156,20 @@ Copies are made once. To change one, edit or replace it, or delete it to have
 it made again. To show no series metadata (only the folder name), even if the
 chapters have some, put an empty `<ComicInfo/>` in either place.
 
-If a series' file names are right but the metadata inside its chapters isn't,
-put an empty file named `ignore-chapter-metadata` in the series folder or in
-`series/<series>/` in the data folder. shelf then ignores the `ComicInfo.xml`
-(or EPUB metadata) inside every chapter of that series: chapter titles and
-numbers come from the file names, chapters have no scanlator or date, and the
-series takes no metadata from its chapters. A series `ComicInfo.xml` in the
-series folder or the data folder is still used: if one was copied from a
-chapter before you added the file, delete it (the log points these out).
+### Ignoring chapter metadata
+
+Downloads from Mihon or Suwayomi carry good metadata. Hand-collected comics
+often don't, while their file names are kept right. For categories like
+that, list them in `SHELF_IGNORE_CHAPTER_METADATA`, e.g. `comics`. shelf then
+ignores the `ComicInfo.xml` (or EPUB metadata) inside their chapters:
+
+- chapter titles and numbers come from the file names, and chapters have no
+  scanlator or date;
+- series take no metadata from their chapters, and none is copied.
+
+A series `ComicInfo.xml` in the series folder or in `series/<series>/` in the
+data folder is still used, also one shelf copied from a chapter before the
+category was listed: delete those to show none.
 
 After each start, once chapter metadata has been read, the log lists the
 series whose chapter titles or numbers come from metadata inside the chapters.

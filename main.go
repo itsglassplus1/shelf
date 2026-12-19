@@ -10,6 +10,10 @@
 //	SHELF_CACHE_MAX_MB  soft size cap of cache/, in MB            (default 2048)
 //	SHELF_LISTEN        listen address                            (default :25600)
 //	SHELF_AUTH          "off" to serve without a login            (default on)
+//	SHELF_IGNORE_CHAPTER_METADATA
+//	                    categories, or folders holding categories, whose
+//	                    chapters' own metadata is ignored, separated by ":"
+//	                    (see Series.IgnoreChapterMeta)                (default none)
 //
 // The container mounts the library at /library (never written to) and a
 // writable folder at /data, which holds:
@@ -54,6 +58,7 @@ type config struct {
 	root        string
 	dataDir     string
 	categories  []string
+	ignoreMeta  []string // SHELF_IGNORE_CHAPTER_METADATA entries
 	listen      string
 	cacheDir    string // <data>/cache
 	seriesDir   string // <data>/series
@@ -95,13 +100,20 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, fmt.Errorf("SHELF_CACHE_MAX_MB must be a number of MB from 1 to %d, got %q", maxCacheMB, getenv("SHELF_CACHE_MAX_MB"))
 	}
 	cfg.cacheMax = mb << 20
-	for _, c := range strings.Split(getenv("SHELF_CATEGORIES"), ":") {
-		if c = strings.Trim(strings.TrimSpace(c), "/"); c != "" {
-			cfg.categories = append(cfg.categories, c)
-		}
-	}
+	cfg.categories = splitFolders(getenv("SHELF_CATEGORIES"))
 	if len(cfg.categories) == 0 {
 		return config{}, errors.New("SHELF_CATEGORIES is empty; set it to e.g. \"comics/marvel:manga\"")
+	}
+	for _, e := range splitFolders(getenv("SHELF_IGNORE_CHAPTER_METADATA")) {
+		matched := false
+		for _, c := range cfg.categories {
+			matched = matched || coversCategory(e, c)
+		}
+		if !matched {
+			// A typo would otherwise silently ignore nothing.
+			return config{}, fmt.Errorf("SHELF_IGNORE_CHAPTER_METADATA: %q is no category in SHELF_CATEGORIES nor a folder holding one", e)
+		}
+		cfg.ignoreMeta = append(cfg.ignoreMeta, e)
 	}
 	switch v := strings.ToLower(envOr("SHELF_AUTH", "on")); v {
 	case "on":
@@ -111,6 +123,34 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, fmt.Errorf("SHELF_AUTH must be \"on\" or \"off\", got %q", v)
 	}
 	return cfg, nil
+}
+
+// splitFolders splits a ":"-separated list of folders relative to /library,
+// trimming spaces and slashes and dropping empty entries.
+func splitFolders(v string) []string {
+	var out []string
+	for _, e := range strings.Split(v, ":") {
+		if e = strings.Trim(strings.TrimSpace(e), "/"); e != "" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// coversCategory reports whether entry is category cat or a folder holding
+// it, by whole path parts: "comics" covers "comics/dc", not "comics-old".
+func coversCategory(entry, cat string) bool {
+	return cat == entry || strings.HasPrefix(cat, entry+"/")
+}
+
+// chapterMetaIgnored reports whether SHELF_IGNORE_CHAPTER_METADATA covers cat.
+func (cfg config) chapterMetaIgnored(cat string) bool {
+	for _, e := range cfg.ignoreMeta {
+		if coversCategory(e, cat) {
+			return true
+		}
+	}
+	return false
 }
 
 func main() {

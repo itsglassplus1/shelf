@@ -183,7 +183,7 @@ func (c *Catalog) warmInfos() {
 	var missing []*Book
 	for _, s := range c.current().series {
 		if s.IgnoreChapterMeta {
-			continue // read when the marker is removed
+			continue
 		}
 		for _, b := range s.Books {
 			if mod, size := infoStamp(b); c.infos.get(b, mod, size) == nil {

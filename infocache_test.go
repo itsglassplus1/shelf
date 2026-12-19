@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -193,101 +194,71 @@ func TestSeriesWithoutMetaUsesCache(t *testing.T) {
 	}
 }
 
-func chapterTitles(c *Catalog) string {
-	var titles []string
-	for _, ch := range c.chapters(c.current().series[0]) {
-		titles = append(titles, ch.title)
-	}
-	return strings.Join(titles, ",")
-}
-
-// An ignore-chapter-metadata file, in the data folder or the library, makes
-// a series use file names and no series metadata from its chapters. Adding or
-// removing it is noticed while running, like any other change.
-func TestIgnoreChapterMetaMarker(t *testing.T) {
-	root, data, dir := infoLibrary(t)
-	c := infoCatalog(t, root, data)
-	if got := chapterTitles(c); got != "Title 1,Title 2" {
-		t.Fatalf("titles = %q before marker", got)
-	}
-	touch := func(p string) {
-		t.Helper()
-		if err := os.WriteFile(p, nil, 0o644); err != nil {
-			t.Fatal(err)
+// A category in SHELF_IGNORE_CHAPTER_METADATA uses file names and takes no
+// series metadata from its chapters; other categories are unaffected, and a
+// series ComicInfo.xml placed by hand is still used.
+func TestIgnoreChapterMetaCategory(t *testing.T) {
+	root, data := t.TempDir(), t.TempDir()
+	for _, dir := range []string{"comics/marvel/A", "comics/marvel/B", "manga/M"} {
+		for _, n := range []string{"1", "2"} {
+			writeZip(t, filepath.Join(root, dir, n+".cbz"), "p.jpg", "x",
+				"ComicInfo.xml", "<ComicInfo><Title>Title "+n+"</Title><Number>9"+n+"</Number><Writer>W</Writer></ComicInfo>")
 		}
 	}
-	copyDir := filepath.Join(data, "series", "S")
-	copyPath := filepath.Join(copyDir, comicInfoName)
-
-	// In the data folder: nothing else changes, so only the marker can
-	// cause the rescan. The copy made before stays in use (documented).
-	dataMarker := filepath.Join(copyDir, ignoreChapterMetaName)
-	touch(dataMarker)
-	c.checkForChanges()
-	if got := chapterTitles(c); got != "1,2" {
-		t.Errorf("data folder marker: titles = %q, want file names", got)
+	if err := os.MkdirAll(filepath.Join(data, "series", "B"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	os.Remove(dataMarker)
-	c.checkForChanges()
-	if got := chapterTitles(c); got != "Title 1,Title 2" {
-		t.Errorf("data folder marker removed: titles = %q", got)
+	if err := os.WriteFile(filepath.Join(data, "series", "B", comicInfoName), []byte("<ComicInfo><Series>Mine</Series></ComicInfo>"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-
-	// In the library, without a copy: no series metadata from the chapters.
-	os.Remove(copyPath)
-	libMarker := filepath.Join(dir, ignoreChapterMetaName)
-	touch(libMarker)
-	c.checkForChanges()
-	s := c.current().series[0]
-	if got := chapterTitles(c); got != "1,2" {
-		t.Errorf("library marker: titles = %q, want file names", got)
+	c := newCatalog(config{root: root, categories: []string{"comics/marvel", "manga"}, ignoreMeta: []string{"comics"},
+		cacheDir: filepath.Join(data, "cache"), seriesDir: filepath.Join(data, "series"),
+		infoFile: filepath.Join(data, "chapters.json"), cacheMax: 1 << 20})
+	if err := c.refresh(); err != nil {
+		t.Fatal(err)
 	}
-	if len(s.Meta.Authors) != 0 || fileExists(copyPath) {
-		t.Errorf("library marker: series metadata taken from a chapter (authors %v, copy made: %v)",
-			s.Meta.Authors, fileExists(copyPath))
-	}
-	os.Remove(libMarker)
-	c.checkForChanges()
-	if got := chapterTitles(c); got != "Title 1,Title 2" {
-		t.Errorf("library marker removed: titles = %q", got)
-	}
-}
-
-func TestLogChapterMetaUse(t *testing.T) {
-	root, data, _ := infoLibrary(t)
-	c := infoCatalog(t, root, data)
 	c.warmInfos()
-	logged := func() string {
-		t.Helper()
-		if err := c.refresh(); err != nil {
-			t.Fatal(err)
+
+	byName := map[string]*Series{}
+	for _, s := range c.current().series {
+		byName[s.Name] = s
+	}
+	listing := func(s *Series) string {
+		var out []string
+		for _, ch := range c.chapters(s) {
+			out = append(out, fmt.Sprintf("%s#%g", ch.title, ch.number))
 		}
-		var buf bytes.Buffer
-		log.SetOutput(&buf)
-		defer log.SetOutput(os.Stderr)
-		c.logChapterMetaUse()
-		return buf.String()
+		return strings.Join(out, ",")
+	}
+	if got := listing(byName["A"]); got != "1#1,2#2" {
+		t.Errorf("ignored category: chapters %q, want file names and numbers", got)
+	}
+	if a := byName["A"]; len(a.Meta.Authors) != 0 || fileExists(filepath.Join(data, "series", "A", comicInfoName)) {
+		t.Errorf("ignored category: series metadata from a chapter (authors %v)", a.Meta.Authors)
+	}
+	if got := byName["B"].Meta.Title; got != "Mine" {
+		t.Errorf("ignored category: series ComicInfo.xml placed by hand not used, title %q", got)
+	}
+	if got := listing(byName["M"]); got != "Title 1#91,Title 2#92" {
+		t.Errorf("other category: chapters %q, want ComicInfo", got)
+	}
+	if m := byName["M"]; len(m.Meta.Authors) == 0 {
+		t.Errorf("other category: no series metadata from its latest chapter")
+	}
+	for _, s := range []*Series{byName["A"], byName["B"]} {
+		for _, b := range s.Books {
+			if c.infos.m[b.ID] != nil {
+				t.Errorf("ignored category: chapter %s read", b.Path)
+			}
+		}
 	}
 
-	if got := logged(); !strings.Contains(got, "1 series take chapter titles") || !strings.Contains(got, "\n    S") {
-		t.Errorf("unmarked series not listed:\n%s", got)
-	}
-
-	// Marked, but the copy made before the marker is still there.
-	copyDir := filepath.Join(data, "series", "S")
-	if err := os.WriteFile(filepath.Join(copyDir, ignoreChapterMetaName), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got := logged()
-	if strings.Contains(got, "take chapter titles") || !strings.Contains(got, "copied from a chapter") {
-		t.Errorf("marked series with a copy:\n%s", got)
-	}
-
-	// A ComicInfo.xml placed by hand is no reason to log.
-	if err := os.WriteFile(filepath.Join(copyDir, comicInfoName), []byte("<ComicInfo><Series>Mine</Series></ComicInfo>"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := logged(); got != "" {
-		t.Errorf("logged for a hand-placed ComicInfo.xml:\n%s", got)
+	// Only series of other categories are listed in the log.
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	c.logChapterMetaUse()
+	log.SetOutput(os.Stderr)
+	if got := buf.String(); !strings.Contains(got, "1 series take chapter titles") || !strings.Contains(got, "\n    M") {
+		t.Errorf("log:\n%s", got)
 	}
 }

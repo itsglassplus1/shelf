@@ -48,25 +48,13 @@ type Series struct {
 	MetaMtime  time.Time // its mtime when read (zero: it didn't exist)
 	metaCopied bool      // a ComicInfo.xml copy was made during this scan
 
-	// IgnoreChapterMeta: an ignoreChapterMetaName file is in the series folder
-	// or its data folder, so metadata inside chapter files (ComicInfo.xml,
-	// EPUB) is used for nothing: neither chapters nor the series.
+	// IgnoreChapterMeta: the series' category is in
+	// SHELF_IGNORE_CHAPTER_METADATA, for collections whose file names are
+	// kept right and embedded metadata isn't. Metadata inside chapter files
+	// (ComicInfo.xml, EPUB) is then used for nothing, neither chapters nor
+	// the series, like Komga's per-library importComicInfoBook and
+	// importComicInfoSeries both off. A series ComicInfo.xml is still used.
 	IgnoreChapterMeta bool
-}
-
-// ignoreChapterMetaName is the marker file that makes a series ignore the
-// metadata inside its chapter files, for libraries where file names are kept
-// right and embedded metadata isn't. Visible, not a dot file: people create
-// it by hand and should see it later.
-const ignoreChapterMetaName = "ignore-chapter-metadata"
-
-// chapterMetaIgnored reports whether the marker is in the series folder dir
-// or in <seriesRoot>/<name>.
-func chapterMetaIgnored(dir, seriesRoot, name string) bool {
-	if fileExists(filepath.Join(dir, ignoreChapterMetaName)) {
-		return true
-	}
-	return seriesRoot != "" && fileExists(filepath.Join(seriesRoot, name, ignoreChapterMetaName))
 }
 
 // seriesMeta is what the API reports about a series. Title is the ComicInfo
@@ -228,18 +216,11 @@ func (c *Catalog) changed() bool {
 		}
 	}
 	for _, s := range idx.series {
-		if differs(s.Dir, s.DirMtime) || !s.metaUnchanged() || !c.markerUnchanged(s) {
+		if differs(s.Dir, s.DirMtime) || !s.metaUnchanged() {
 			return true
 		}
 	}
 	return false
-}
-
-// markerUnchanged reports whether s's ignoreChapterMetaName file is still
-// there, or still absent. One added in the data folder changes no time the
-// other checks look at.
-func (c *Catalog) markerUnchanged(s *Series) bool {
-	return s.IgnoreChapterMeta == chapterMetaIgnored(s.Dir, c.seriesRoot, s.Name)
 }
 
 // metaUnchanged reports whether the file the series metadata came from (or
@@ -298,6 +279,7 @@ func (c *Catalog) refreshLocked() error {
 	copied := 0                   // ComicInfo.xml copies made during this scan
 	for _, cat := range c.cfg.categories {
 		dir := filepath.Join(c.cfg.root, cat)
+		ignoreMeta := c.cfg.chapterMetaIgnored(cat)
 		fi, err := os.Stat(dir)
 		if err != nil || !fi.IsDir() {
 			errs = append(errs, fmt.Errorf("category does not exist or is not a directory: %s", dir))
@@ -330,9 +312,9 @@ func (c *Catalog) refreshLocked() error {
 				continue
 			}
 			var s *Series
-			if p, ok := prev[sdir]; ok && p.DirMtime.Equal(sfi.ModTime()) && p.LibraryID == lib.ID && p.metaUnchanged() && c.markerUnchanged(p) {
+			if p, ok := prev[sdir]; ok && p.DirMtime.Equal(sfi.ModTime()) && p.LibraryID == lib.ID && p.metaUnchanged() {
 				s = p // unchanged: reuse
-			} else if s, err = scanSeries(sdir, name, lib.ID, sfi.ModTime(), c.seriesRoot, c.chapterInfo); err != nil {
+			} else if s, err = scanSeries(sdir, name, lib.ID, sfi.ModTime(), ignoreMeta, c.seriesRoot, c.chapterInfo); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -397,10 +379,10 @@ var chapterExts = map[string]bool{
 // scanSeries reads one series folder: sub-folders and chapterExts archives are
 // its chapters, the first cover.* its cover, and ComicInfo.xml its metadata
 // (see loadMeta). Anything else in the folder is ignored.
-func scanSeries(dir, name, libID string, mtime time.Time, seriesRoot string, chapterInfo func(*Book) *comicInfo) (*Series, error) {
+func scanSeries(dir, name, libID string, mtime time.Time, ignoreMeta bool, seriesRoot string, chapterInfo func(*Book) *comicInfo) (*Series, error) {
 	s := &Series{
 		ID: makeID("series", name), Name: name, Dir: dir, LibraryID: libID,
-		DirMtime: mtime, Created: mtime, Modified: mtime,
+		DirMtime: mtime, Created: mtime, Modified: mtime, IgnoreChapterMeta: ignoreMeta,
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -442,7 +424,6 @@ func scanSeries(dir, name, libID string, mtime time.Time, seriesRoot string, cha
 			s.Created = b.Modified
 		}
 	}
-	s.IgnoreChapterMeta = chapterMetaIgnored(dir, seriesRoot, name)
 	s.loadMeta(seriesRoot, chapterInfo)
 	return s, nil
 }

@@ -13,7 +13,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -405,29 +404,20 @@ func comicInfoNumber(s string) (v float64, ok bool) {
 
 // logChapterMetaUse logs, once chapter metadata has been read at startup,
 // which series take chapter titles or numbers from metadata inside the
-// chapter files: otherwise nothing shows it, and these are the series an
-// ignore-chapter-metadata file would change. It also points out marked
-// series still showing a ComicInfo.xml that shelf copied from a chapter
-// before the marker was added. Only cached metadata is used: nothing is read.
+// chapter files: otherwise nothing shows it, and their categories are the
+// ones SHELF_IGNORE_CHAPTER_METADATA would change. Only cached metadata is
+// used: nothing is read.
 func (c *Catalog) logChapterMetaUse() {
-	var using, leftover []string
+	var using []string
 	for _, s := range c.current().series {
-		if !s.IgnoreChapterMeta {
-			if c.usesChapterMeta(s) {
-				using = append(using, "    "+s.Name)
-			}
-		} else if c.copiedFromChapter(s) {
-			leftover = append(leftover, "    "+s.MetaSrc)
+		if !s.IgnoreChapterMeta && c.usesChapterMeta(s) {
+			using = append(using, "    "+s.Name)
 		}
 	}
 	if len(using) > 0 {
 		log.Printf("series: %d series take chapter titles or numbers from metadata inside the chapters; "+
-			"to use the file names instead, put an empty %s file in the series folder:\n%s",
-			len(using), ignoreChapterMetaName, strings.Join(using, "\n"))
-	}
-	if len(leftover) > 0 {
-		log.Printf("series: %d series ignore chapter metadata but still show a ComicInfo.xml copied from a chapter; "+
-			"delete it to show none:\n%s", len(leftover), strings.Join(leftover, "\n"))
+			"to use the file names instead, add their category to SHELF_IGNORE_CHAPTER_METADATA:\n%s",
+			len(using), strings.Join(using, "\n"))
 	}
 }
 
@@ -444,31 +434,6 @@ func (c *Catalog) usesChapterMeta(s *Series) bool {
 			return true
 		}
 		if _, ok := comicInfoNumber(e.Info.Number); ok {
-			return true
-		}
-	}
-	return false
-}
-
-// copiedFromChapter reports whether s shows the ComicInfo.xml copy in its
-// data folder and the copy matches a chapter's cached metadata, i.e. shelf
-// made it rather than someone placing it by hand.
-func (c *Catalog) copiedFromChapter(s *Series) bool {
-	if c.seriesRoot == "" || s.MetaSrc != filepath.Join(c.seriesRoot, s.Name, comicInfoName) {
-		return false
-	}
-	raw, err := readSmallFile(s.MetaSrc)
-	if err != nil {
-		return false
-	}
-	copied, err := parseComicInfo(bytes.NewReader(raw))
-	if err != nil {
-		return false
-	}
-	c.infos.mu.Lock()
-	defer c.infos.mu.Unlock()
-	for _, b := range s.Books {
-		if e := c.infos.m[b.ID]; e != nil && e.Info != nil && reflect.DeepEqual(e.Info, copied) {
 			return true
 		}
 	}
